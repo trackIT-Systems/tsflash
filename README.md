@@ -14,7 +14,7 @@ tsflash watches the ports of a USB hub and flashes every card or device that is 
 
 ## Installation
 
-tsflash needs Python 3.13 or newer (Raspberry Pi OS trixie ships 3.13). Booting Raspberry Pis without an SD card additionally needs [`rpiboot`](https://github.com/raspberrypi/usbboot) in `PATH`; flashing SD cards works without it. The examples install the latest release with [pipx](https://pipx.pypa.io/); replace `v0.2.0` with any [release](https://github.com/trackIT-Systems/tsflash/releases), or leave out `@v0.2.0` for the current `main`.
+tsflash needs Python 3.13 or newer (Raspberry Pi OS trixie ships 3.13). Booting Raspberry Pis without an SD card additionally needs [`rpiboot`](https://github.com/raspberrypi/usbboot) in `PATH`; flashing SD cards works without it. The examples install the latest release with [pipx](https://pipx.pypa.io/); replace `v0.3.0` with any [release](https://github.com/trackIT-Systems/tsflash/releases), or leave out `@v0.3.0` for the current `main`.
 
 ### Linux
 
@@ -23,7 +23,7 @@ On Raspberry Pi OS, Debian or Ubuntu:
 ```bash
 sudo apt install pipx
 sudo apt install rpiboot    # Raspberry Pi OS only
-pipx install git+https://github.com/trackIT-Systems/tsflash@v0.2.0
+pipx install git+https://github.com/trackIT-Systems/tsflash@v0.3.0
 ```
 
 On other distributions, build `rpiboot` from [source](https://github.com/raspberrypi/usbboot#building) if you need it. If the system Python is older than 3.13 (e.g. Ubuntu 24.04), add `--python python3.13` (or newer) to `pipx install`.
@@ -34,7 +34,7 @@ With [Homebrew](https://brew.sh):
 
 ```bash
 brew install pipx rpiboot
-pipx install git+https://github.com/trackIT-Systems/tsflash@v0.2.0
+pipx install git+https://github.com/trackIT-Systems/tsflash@v0.3.0
 ```
 
 ### Running as root
