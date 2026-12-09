@@ -9,14 +9,11 @@ and this project uses [Semantic Versioning](https://semver.org/) (see "Versionin
 
 ## [0.2.0] - 2026-12-09
 
-First tagged release. `0.1.0` was never tagged; it names every earlier commit.
-
 ### Added
 
 - macOS support: USB ports are enumerated via the I/O Registry, devices are written through the raw device `/dev/rdiskN`, and inserted cards are unmounted before flashing
 - TUI setup screen: without an image argument, `tsflash tui` lists the images in the current directory and the USB port tree to choose from; `s` returns to it while monitoring
 - `tsflash usb` shows hub ports as an annotated tree, with block devices and how tsflash will treat them (`--all`, `--port`, `--json`)
-- USB 3.0 hubs are merged with their USB 2.0 half, so every physical port is listed once
 - `-v` / `-q` override the daemon's configured `log_level`
 
 ### Changed
@@ -33,6 +30,22 @@ First tagged release. `0.1.0` was never tagged; it names every earlier commit.
 - `rpiboot` is killed on timeout or stop, and its exit code decides success
 - `block_size` is validated when the config is loaded; `stable_delay` errors are reported correctly
 - Only a device's own partitions count when checking whether it is mounted
+- USB 3.0 ports without a USB 2.0 counterpart are no longer dropped
+
+## [0.1.0] - 2026-01-19
+
+Initial release, for Linux (Raspberry Pi OS) with Python 3.7+.
+
+### Added
+
+- `tsflash tui IMAGE`: monitors the ports of a USB hub and flashes every device plugged in, several in parallel, with live per-port state, progress and a log panel (`--port`, `--block-size`, `--stable-delay`; `q` quits)
+- `tsflashd` / `tsflash daemon`: the same without a user interface, configured by `/boot/firmware/tsflash.yml` (`image_path`, `port`, `block_size`, `stable_delay`, `log_level`)
+- `tsflash flash IMAGE DEVICE`: flash a single block device
+- `tsflash usb`: list hub ports and connected devices (`--all`, `--port`, `--json`)
+- `tsflash rpiboot`: boot a Raspberry Pi compute module into mass storage mode; TUI and daemon do this automatically for Pis without an SD card
+- USB 3.0 hubs are merged with their USB 2.0 half, so every physical port is listed once
+- TUI and daemon refuse to start while `devmon` is running
 
 [Unreleased]: https://github.com/trackIT-Systems/tsflash/compare/v0.2.0...HEAD
 [0.2.0]: https://github.com/trackIT-Systems/tsflash/releases/tag/v0.2.0
+[0.1.0]: https://github.com/trackIT-Systems/tsflash/tree/bdea1f6
