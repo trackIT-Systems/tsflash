@@ -48,4 +48,4 @@ Initial release, for Linux (Raspberry Pi OS) with Python 3.7+.
 
 [Unreleased]: https://github.com/trackIT-Systems/tsflash/compare/v0.2.0...HEAD
 [0.2.0]: https://github.com/trackIT-Systems/tsflash/releases/tag/v0.2.0
-[0.1.0]: https://github.com/trackIT-Systems/tsflash/tree/bdea1f6
+[0.1.0]: https://github.com/trackIT-Systems/tsflash/releases/tag/v0.1.0
