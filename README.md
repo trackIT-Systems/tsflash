@@ -135,7 +135,7 @@ uv run --group test pytest       # or: pip install -e . --group test (pip >= 25.
 uvx ruff check .
 ```
 
-CI runs ruff, a package build and the tests on Linux (Python 3.13 and 3.14) and macOS for every push and pull request.
+CI runs ruff, a package build and the tests on Linux (Python 3.13 and 3.14) for every push and pull request. The tests also run on macOS when GitHub has a runner for it; that job is optional and does not block a release.
 
 ## Versioning
 
