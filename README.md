@@ -1,5 +1,11 @@
 # tsflash
 
+[![Tests](https://github.com/trackIT-Systems/tsflash/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/trackIT-Systems/tsflash/actions/workflows/tests.yml)
+[![Release](https://img.shields.io/github/v/release/trackIT-Systems/tsflash)](https://github.com/trackIT-Systems/tsflash/releases/latest)
+[![Python](https://img.shields.io/python/required-version-toml?tomlFilePath=https%3A%2F%2Fraw.githubusercontent.com%2FtrackIT-Systems%2Ftsflash%2Fmain%2Fpyproject.toml)](pyproject.toml)
+[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey)](#installation)
+[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
+
 Flash OS images to SD cards and Raspberry Pis connected to a USB hub, many in parallel.
 
 tsflash watches the ports of a USB hub and flashes every card or device that is plugged in. Raspberry Pi compute modules without an SD card are first booted into mass storage mode with `rpiboot`. Use the interactive TUI or run it as a headless daemon.
@@ -8,15 +14,49 @@ tsflash watches the ports of a USB hub and flashes every card or device that is 
 
 ## Installation
 
-Requires Linux or macOS and Python 3.11+. Booting Raspberry Pis additionally needs [`rpiboot`](https://github.com/raspberrypi/usbboot) in `PATH` (macOS: `brew install rpiboot`).
+tsflash needs Python 3.11 or newer. Booting Raspberry Pis without an SD card additionally needs [`rpiboot`](https://github.com/raspberrypi/usbboot) in `PATH`; flashing SD cards works without it. The examples install the latest release with [pipx](https://pipx.pypa.io/); replace `v0.2.0` with any [release](https://github.com/trackIT-Systems/tsflash/releases), or leave out `@v0.2.0` for the current `main`.
+
+### Linux
+
+On Raspberry Pi OS, Debian or Ubuntu:
 
 ```bash
-pip install .
+sudo apt install pipx
+sudo apt install rpiboot    # Raspberry Pi OS only
+pipx install git+https://github.com/trackIT-Systems/tsflash@v0.2.0
 ```
+
+On other distributions, build `rpiboot` from [source](https://github.com/raspberrypi/usbboot#building) if you need it. If the system Python is older than 3.11 (e.g. Ubuntu 22.04), add `--python python3.11` (or newer) to `pipx install`.
+
+### macOS
+
+With [Homebrew](https://brew.sh):
+
+```bash
+brew install pipx rpiboot
+pipx install git+https://github.com/trackIT-Systems/tsflash@v0.2.0
+```
+
+### Running as root
+
+pipx installs into `~/.local/bin`, which `sudo` leaves out of `PATH`. Call tsflash by its full path:
+
+```bash
+sudo "$(command -v tsflash)" tui
+```
+
+### Updating and uninstalling
+
+```bash
+pipx install --force git+https://github.com/trackIT-Systems/tsflash@vX.Y.Z    # switch to another release
+pipx uninstall tsflash
+```
+
+Each release also has a wheel and an sdist attached, which pip and pipx install directly.
 
 ## Usage
 
-All commands that write to devices need root. `-v` (debug) and `-q` (warnings only) are global options and go before the command.
+All commands that write to devices need root (see [Running as root](#running-as-root)). `-v` (debug) and `-q` (warnings only) are global options and go before the command.
 
 ### TUI
 
@@ -90,9 +130,12 @@ A USB 3.0 hub appears to the operating system as two hubs, one for USB 2.0 and o
 ## Development
 
 ```bash
-pip install -e . --group test    # pip >= 25.1; or: uv run --group test pytest
-pytest
+git clone https://github.com/trackIT-Systems/tsflash.git && cd tsflash
+uv run --group test pytest       # or: pip install -e . --group test (pip >= 25.1), then pytest
+uvx ruff check .
 ```
+
+CI runs ruff, a package build and the tests on Linux (Python 3.11 to 3.14) and macOS for every push and pull request.
 
 ## Versioning
 
@@ -100,7 +143,7 @@ tsflash uses [Semantic Versioning](https://semver.org/). The public interface is
 
 Changes are recorded in [`CHANGELOG.md`](CHANGELOG.md) under `[Unreleased]`. To release:
 
-1. Set `__version__` in `tsflash/__init__.py` and move the `[Unreleased]` entries to a new version section in `CHANGELOG.md`
+1. Set `__version__` in `tsflash/__init__.py`, move the `[Unreleased]` entries to a new version section in `CHANGELOG.md` and update the release in the [Installation](#installation) commands
 2. Commit, then tag the commit `vX.Y.Z` and push it with the tag (`git push --follow-tags`, or push the tag explicitly)
 
 For a pushed `v*` tag, CI checks that it matches `__version__` and, once the tests pass, creates a GitHub release with the version's `CHANGELOG.md` section as notes and the sdist and wheel attached.
