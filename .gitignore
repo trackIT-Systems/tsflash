@@ -152,3 +152,6 @@ Thumbs.db
 ehthumbs.db
 Desktop.ini
 pdm.lock
+
+# uv
+uv.lock
