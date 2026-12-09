@@ -14,7 +14,7 @@ tsflash watches the ports of a USB hub and flashes every card or device that is 
 
 ## Installation
 
-tsflash needs Python 3.11 or newer. Booting Raspberry Pis without an SD card additionally needs [`rpiboot`](https://github.com/raspberrypi/usbboot) in `PATH`; flashing SD cards works without it. The examples install the latest release with [pipx](https://pipx.pypa.io/); replace `v0.2.0` with any [release](https://github.com/trackIT-Systems/tsflash/releases), or leave out `@v0.2.0` for the current `main`.
+tsflash needs Python 3.13 or newer (Raspberry Pi OS trixie ships 3.13). Booting Raspberry Pis without an SD card additionally needs [`rpiboot`](https://github.com/raspberrypi/usbboot) in `PATH`; flashing SD cards works without it. The examples install the latest release with [pipx](https://pipx.pypa.io/); replace `v0.2.0` with any [release](https://github.com/trackIT-Systems/tsflash/releases), or leave out `@v0.2.0` for the current `main`.
 
 ### Linux
 
@@ -26,7 +26,7 @@ sudo apt install rpiboot    # Raspberry Pi OS only
 pipx install git+https://github.com/trackIT-Systems/tsflash@v0.2.0
 ```
 
-On other distributions, build `rpiboot` from [source](https://github.com/raspberrypi/usbboot#building) if you need it. If the system Python is older than 3.11 (e.g. Ubuntu 22.04), add `--python python3.11` (or newer) to `pipx install`.
+On other distributions, build `rpiboot` from [source](https://github.com/raspberrypi/usbboot#building) if you need it. If the system Python is older than 3.13 (e.g. Ubuntu 24.04), add `--python python3.13` (or newer) to `pipx install`.
 
 ### macOS
 
@@ -135,7 +135,7 @@ uv run --group test pytest       # or: pip install -e . --group test (pip >= 25.
 uvx ruff check .
 ```
 
-CI runs ruff, a package build and the tests on Linux (Python 3.11 to 3.14) and macOS for every push and pull request.
+CI runs ruff, a package build and the tests on Linux (Python 3.13 and 3.14) and macOS for every push and pull request.
 
 ## Versioning
 

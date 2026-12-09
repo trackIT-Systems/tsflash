@@ -7,6 +7,10 @@ and this project uses [Semantic Versioning](https://semver.org/) (see "Versionin
 
 ## [Unreleased]
 
+### Changed
+
+- Requires Python 3.13 or newer, the version Raspberry Pi OS trixie ships
+
 ## [0.2.0] - 2026-12-09
 
 ### Added
