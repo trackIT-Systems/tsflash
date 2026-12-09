@@ -103,4 +103,4 @@ Changes are recorded in [`CHANGELOG.md`](CHANGELOG.md) under `[Unreleased]`. To 
 1. Set `__version__` in `tsflash/__init__.py` and move the `[Unreleased]` entries to a new version section in `CHANGELOG.md`
 2. Commit, then tag the commit `vX.Y.Z` and push it with the tag (`git push --follow-tags`, or push the tag explicitly)
 
-CI checks that a pushed `v*` tag matches `__version__`.
+For a pushed `v*` tag, CI checks that it matches `__version__` and, once the tests pass, creates a GitHub release with the version's `CHANGELOG.md` section as notes and the sdist and wheel attached.
