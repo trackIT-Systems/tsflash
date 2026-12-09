@@ -93,3 +93,14 @@ A USB 3.0 hub appears to the operating system as two hubs, one for USB 2.0 and o
 pip install -e . --group test    # pip >= 25.1; or: uv run --group test pytest
 pytest
 ```
+
+## Versioning
+
+tsflash uses [Semantic Versioning](https://semver.org/). The public interface is the `tsflash` and `tsflashd` command lines, the config file format and the daemon's behaviour: changes that break any of them bump the major version, new features the minor version, fixes the patch version. While the version is `0.x`, breaking changes bump the minor version.
+
+Changes are recorded in [`CHANGELOG.md`](CHANGELOG.md) under `[Unreleased]`. To release:
+
+1. Set `__version__` in `tsflash/__init__.py` and move the `[Unreleased]` entries to a new version section in `CHANGELOG.md`
+2. Commit, then tag the commit `vX.Y.Z` and push it with the tag (`git push --follow-tags`, or push the tag explicitly)
+
+CI checks that a pushed `v*` tag matches `__version__`.
