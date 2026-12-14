@@ -124,6 +124,7 @@ The default hub is the first hub that has no other hubs below it, which skips hu
 - Ports are named like on Linux and in `rpiboot -p`: `<controller>-<port>.<port>…`, e.g. `0-1.4.2`. Run `tsflash usb --all` to find your hub.
 - Devices are listed as `/dev/diskN` and written through the raw device `/dev/rdiskN`, which is much faster.
 - macOS mounts inserted cards automatically; tsflash unmounts them (`diskutil unmountDisk`) before flashing. Dialogs about unreadable disks can be dismissed.
+- After flashing, tsflash ejects the disk. On macOS this is the only way to make sure all data has reached the medium: `fsync` does nothing on a raw device, and USB devices with a write cache (e.g. a compute module in rpiboot mass storage mode) can otherwise lose the last hundreds of MiB when they are unplugged right after flashing. Ejecting waits until the device has written everything, and keeps macOS from mounting the flashed card. The port stays `COMPLETED` until the card or device is removed and the next one is inserted.
 - The disk holding `/` and the data volume (resolved through its APFS container) is never flashed.
 
 ## USB 2.0/3.0 hubs

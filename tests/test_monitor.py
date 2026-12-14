@@ -44,6 +44,7 @@ class World:
         self.flash_error = None
         self.rpiboot_result = True
         self.rpiboots = 0
+        self.eject = False  # flash() ejects the disk, like on macOS
 
     def enumerate(self):
         return {"1": HUB, "1.1": self.port}
@@ -53,6 +54,7 @@ class World:
             raise self.flash_error
         progress_callback(10, 10, 100.0)
         self.flashed.append(device)
+        return self.eject
 
     def boot(self, port, **kwargs):
         self.rpiboots += 1
@@ -236,3 +238,44 @@ def test_snapshot_is_a_copy(world, monitor):
     states["1.1"]["state"] = "tampered"
     assert monitor.snapshot()[0]["1.1"]["state"] == UNKNOWN
     assert "1.1" in ports
+
+
+def test_ejected_card_stays_completed_until_next_card(world, monitor):
+    world.eject = True
+    world.port = device("/dev/disk4")
+    world.sizes = {"/dev/disk4": 8 * GiB}
+    assert settle(monitor)["state"] == COMPLETED   # disk still listed right after the eject
+    assert world.flashed == ["/dev/disk4"]
+
+    world.port = device()                         # ejected: disk gone, reader stays
+    assert settle(monitor)["state"] == COMPLETED
+
+    world.port = device("/dev/disk4")             # next card, same name
+    assert settle(monitor)["state"] == COMPLETED
+    assert world.flashed == ["/dev/disk4", "/dev/disk4"]
+
+
+def test_ejected_device_unplugged(world, monitor):
+    world.eject = True
+    world.port = device("/dev/disk4")
+    world.sizes = {"/dev/disk4": 8 * GiB}
+    settle(monitor)
+    world.port = device()
+    assert settle(monitor)["state"] == COMPLETED
+
+    world.port = EMPTY
+    assert settle(monitor) == {}
+
+
+def test_ejected_gadget_replaced_by_boot_rom(world, monitor):
+    """A compute module replugged faster than one poll: the boot ROM replaces the gadget."""
+    world.eject = True
+    world.port = device("/dev/disk4")
+    world.sizes = {"/dev/disk4": 8 * GiB}
+    settle(monitor)
+    world.port = device()
+    assert settle(monitor)["state"] == COMPLETED
+
+    world.port = RPI
+    settle(monitor)
+    assert world.rpiboots == 1

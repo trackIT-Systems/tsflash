@@ -14,6 +14,10 @@ Rules:
 - Ports exposing more than one flashable block device are not handled (IGNORED).
 - A failed flash stays FAILED until the flashed block device disappears
   (card removed); a failed rpiboot stays FAILED until the device is unplugged.
+- On macOS, flashed disks are ejected, so their block device disappears while
+  the USB device (card reader, rpiboot gadget) stays. Such a port stays
+  COMPLETED until the USB device is unplugged or replaced, or a new medium
+  appears (it may get the same device name as the ejected one).
 """
 
 import logging
@@ -108,6 +112,11 @@ def boot_rpiboot_device(port: str, timeout: float = 60.0, stage_callback=None,
 def _is_present(port_info: dict) -> bool:
     """Whether any USB device is connected at this port."""
     return port_info.get('vendor_id') is not None or port_info.get('product_id') is not None
+
+
+def _usb_identity(port_info: dict) -> tuple:
+    """What tells USB devices apart (e.g. an rpiboot gadget from the boot ROM after a replug)."""
+    return tuple(port_info.get(k) for k in ('vendor_id', 'product_id', 'serial'))
 
 
 class PortMonitor:
@@ -319,16 +328,28 @@ class PortMonitor:
                 # Device set changed - start over
                 self._evaluate(port_str, port_info, system_disks, now, current)
             elif now - current['detected_time'] >= self.config.stable_delay:
+                current['usb_identity'] = _usb_identity(port_info)
                 self._start_flash(port_str, current, now)
 
         elif state == FLASHING:
             pass  # result is set by the flash job
 
         elif state == COMPLETED:
+            flashable, _ = self._flashable(block_devices, system_disks)
+            if current.get('ejected'):
+                # The ejected disk takes a moment to disappear; a medium seen
+                # after that is a new one, even under the same name
+                if not flashable:
+                    current['medium_gone'] = True
+                if not present or _usb_identity(port_info) != current.get('usb_identity'):
+                    logger.info(f"Device at port {port_str} has been unplugged")
+                    self._states.pop(port_str, None)
+                elif flashable and current.get('medium_gone'):
+                    logger.info(f"New medium at port {port_str}")
+                    self._states.pop(port_str, None)
             # Removed = no longer a flashable device (a card reader keeps its
             # block device, but with size 0, when the card is pulled)
-            flashable, _ = self._flashable(block_devices, system_disks)
-            if not set(current['block_devices']) & set(flashable):
+            elif not set(current['block_devices']) & set(flashable):
                 logger.info(f"Flashed device at port {port_str} has been removed")
                 self._states.pop(port_str, None)
 
@@ -392,9 +413,9 @@ class PortMonitor:
 
         logger.info(f"Starting flash operation for {device} on port {port_str}")
         try:
-            self._flash(self.image, device, self.config.block_size, non_interactive=True,
-                        image_path=self.config.image_path, progress_callback=progress_callback,
-                        cancel_event=self._cancel)
+            ejected = self._flash(self.image, device, self.config.block_size, non_interactive=True,
+                                  image_path=self.config.image_path, progress_callback=progress_callback,
+                                  cancel_event=self._cancel)
         except FlashAborted as e:
             with self._lock:
                 state['state'] = FAILED
@@ -410,6 +431,7 @@ class PortMonitor:
 
         with self._lock:
             state['state'] = COMPLETED
+            state['ejected'] = bool(ejected)
             state['progress']['percent'] = 100.0
             state['error'] = None
         logger.info(f"Successfully flashed {device} on port {port_str}")

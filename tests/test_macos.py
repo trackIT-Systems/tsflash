@@ -1,5 +1,7 @@
 """macOS specific flashing and disk detection."""
 
+import errno
+import os
 import plistlib
 import subprocess
 import sys
@@ -126,12 +128,111 @@ def test_flash_to_attached_disk_image(tmp_path, image_file, mapped_image):
                                              capture_output=True, check=True).stdout)
         assert info["BusProtocol"] == "Disk Image" and info["Internal"] is False
 
-        flash_image(mapped_image, device, "4M", non_interactive=True)
+        assert flash_image(mapped_image, device, "4M", non_interactive=True) is True
 
+        # Ejected (for a disk image: detached); the data is in the backing file
+        assert not os.path.exists(device)
         data = image_file.read_bytes()
-        with open(raw_device_path(device), "rb", buffering=0) as f:
-            written = f.read(len(data) + 511)
+        written = backing.read_bytes()[:len(data) + 511]
         assert written[:len(data)] == data
         assert written[len(data):] == b"\0" * 511
     finally:
         subprocess.run(["hdiutil", "detach", "-quiet", device], check=False)
+
+
+class FakeDiskIoctl:
+    """Records the flush/eject ioctls; geometry ioctls fail like on a regular file."""
+
+    def __init__(self, fail=None):
+        self.calls = []
+        self.fail = fail or {}  # request -> errno
+
+    def __call__(self, fd, request, arg=0, *rest):
+        if request not in (flash.DKIOCSYNCHRONIZE, flash.DKIOCEJECT):
+            raise OSError(errno.ENOTTY, "Inappropriate ioctl for device")
+        os.fstat(fd)  # the device must still be open
+        self.calls.append((request, arg))
+        if request in self.fail:
+            raise OSError(self.fail[request], os.strerror(self.fail[request]))
+
+
+def test_flush_and_eject(monkeypatch):
+    ioctl = FakeDiskIoctl()
+    monkeypatch.setattr(flash.fcntl, "ioctl", ioctl)
+    r, w = os.pipe()
+    try:
+        assert flash.flush_and_eject(w, "/dev/disk4") is True
+    finally:
+        os.close(r)
+        os.close(w)
+    assert ioctl.calls == [(flash.DKIOCSYNCHRONIZE, bytes(24)), (flash.DKIOCEJECT, 0)]
+
+
+@pytest.mark.parametrize("request_, err", [
+    (flash.DKIOCSYNCHRONIZE, errno.EIO),
+    (flash.DKIOCEJECT, errno.EBUSY),
+    (flash.DKIOCEJECT, errno.ENXIO),
+])
+def test_flush_or_eject_failure_raises(monkeypatch, request_, err):
+    monkeypatch.setattr(flash.fcntl, "ioctl", FakeDiskIoctl(fail={request_: err}))
+    r, w = os.pipe()
+    try:
+        with pytest.raises(IOError):
+            flash.flush_and_eject(w, "/dev/disk4")
+    finally:
+        os.close(r)
+        os.close(w)
+
+
+def test_disk_that_cannot_be_ejected(monkeypatch):
+    monkeypatch.setattr(flash.fcntl, "ioctl", FakeDiskIoctl(fail={flash.DKIOCEJECT: errno.ENOTSUP}))
+    r, w = os.pipe()
+    try:
+        assert flash.flush_and_eject(w, "/dev/disk4") is False
+    finally:
+        os.close(r)
+        os.close(w)
+
+
+@pytest.fixture
+def macos_whole_disk(monkeypatch):
+    """Treat the target file as a macOS whole disk; returns the fake ioctl and run() calls."""
+    ioctl = FakeDiskIoctl()
+    commands = []
+    monkeypatch.setattr(flash, "is_macos_whole_disk", lambda device: True)
+    monkeypatch.setattr(flash, "unmount_device", lambda device: True)
+    monkeypatch.setattr(flash.fcntl, "ioctl", ioctl)
+    monkeypatch.setattr(flash.subprocess, "run", lambda cmd, **kw: commands.append(cmd))
+    return ioctl, commands
+
+
+def test_flash_ejects_macos_whole_disk(tmp_path, image_file, mapped_image, macos_whole_disk):
+    ioctl, commands = macos_whole_disk
+    target = tmp_path / "target"
+    target.touch()
+
+    assert flash_image(mapped_image, str(target), "64K", non_interactive=True) is True
+
+    assert target.read_bytes() == image_file.read_bytes()
+    assert ioctl.calls == [(flash.DKIOCSYNCHRONIZE, bytes(24)), (flash.DKIOCEJECT, 0)]
+    assert commands == []  # no `sync`: it does not flush a raw disk
+
+
+def test_flash_fails_if_eject_fails(tmp_path, mapped_image, macos_whole_disk):
+    ioctl, _ = macos_whole_disk
+    ioctl.fail = {flash.DKIOCEJECT: errno.EIO}
+    target = tmp_path / "target"
+    target.touch()
+
+    with pytest.raises(IOError, match="Could not eject"):
+        flash_image(mapped_image, str(target), "64K", non_interactive=True)
+
+
+def test_flash_does_not_eject_other_targets(tmp_path, mapped_image, monkeypatch):
+    ioctl = FakeDiskIoctl()
+    monkeypatch.setattr(flash.fcntl, "ioctl", ioctl)
+    target = tmp_path / "target"
+    target.touch()
+
+    assert flash_image(mapped_image, str(target), "64K", non_interactive=True) is False
+    assert ioctl.calls == []

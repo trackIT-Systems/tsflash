@@ -7,6 +7,11 @@ and this project uses [Semantic Versioning](https://semver.org/) (see "Versionin
 
 ## [Unreleased]
 
+### Fixed
+
+- macOS: flashing reported success while the end of the image could still be in the device's write cache, and was lost when the device was unplugged or reset right after flashing (seen with compute modules in rpiboot mass storage mode). Flashed disks are now ejected on the still-open raw device, which waits until all data is written; a failed eject marks the flash as failed ([#6](https://github.com/trackIT-Systems/tsflash/issues/6))
+- macOS: flashed cards are no longer mounted after flashing ([#3](https://github.com/trackIT-Systems/tsflash/issues/3))
+
 ## [0.4.0] - 2026-12-14
 
 ### Added

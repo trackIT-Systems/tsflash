@@ -82,6 +82,9 @@ def parse_block_size(block_size_str):
 # macOS <sys/disk.h>: _IOR('d', 24, uint32_t) and _IOR('d', 25, uint64_t)
 DKIOCGETBLOCKSIZE = 0x40046418
 DKIOCGETBLOCKCOUNT = 0x40086419
+# _IOW('d', 22, dk_synchronize_t) (24 bytes; all zero = whole disk) and _IO('d', 21)
+DKIOCSYNCHRONIZE = 0x80186416
+DKIOCEJECT = 0x20006415
 
 _MACOS_DISK_RE = re.compile(r"^/dev/r?disk\d+$")
 
@@ -183,6 +186,40 @@ def unmount_device(device):
             logger.error(f"Error unmounting {mount_point}: {e}")
             return False
     
+    return True
+
+
+def flush_and_eject(fd: int, device: str) -> bool:
+    """
+    Make sure everything written to a macOS whole disk is on the medium, then
+    eject it. Returns False if the disk cannot be ejected.
+
+    fsync() on /dev/rdiskN does nothing, and DKIOCSYNCHRONIZE returns at once on
+    the USB mass storage devices tested: a compute module in rpiboot mass
+    storage mode still held hundreds of MiB in its cache and lost them when it
+    was unplugged. Ejecting waits until the device has written everything.
+    Ejecting on the still open fd also keeps macOS from mounting the new
+    partitions, which it does within a fraction of a second after close().
+
+    Raises:
+        IOError: if the flush or the eject fails
+    """
+    try:
+        fcntl.ioctl(fd, DKIOCSYNCHRONIZE, bytes(24))
+    except OSError as e:
+        raise IOError(f"Could not flush {device}: {e}") from e
+
+    logger.info(f"Ejecting {device} (waits until the device has written all data)...")
+    start = time.monotonic()
+    try:
+        fcntl.ioctl(fd, DKIOCEJECT, 0)
+    except OSError as e:
+        if e.errno in (errno.ENOTTY, errno.ENOTSUP, errno.EOPNOTSUPP):
+            logger.warning(f"{device} cannot be ejected ({e.strerror}); "
+                           f"data still in its write cache may be lost if it is removed now")
+            return False
+        raise IOError(f"Could not eject {device}: {e}") from e
+    logger.info(f"Ejected {device} after {time.monotonic() - start:.1f} s - it is now safe to remove")
     return True
 
 
@@ -317,7 +354,8 @@ def flash_image(image_source, target_device: str, block_size: str = '4M',
     
     Compressed images are decompressed while writing; nothing is stored on disk.
     Reading and writing overlap (see _Prefetcher). On Linux, block devices are
-    written with O_DIRECT, bypassing the page cache.
+    written with O_DIRECT, bypassing the page cache. On macOS, whole disks are
+    ejected afterwards: only that ensures all data has reached the medium.
     
     Args:
         image_source: Image (from open_image), or a MappedImage / mmap.mmap of a raw image
@@ -337,6 +375,9 @@ def flash_image(image_source, target_device: str, block_size: str = '4M',
         PermissionError: If there are permission issues
         ValueError: If block_size format is invalid
         FlashAborted: If cancel_event was set during flashing
+    
+    Returns:
+        bool: True if the device was ejected (macOS whole disks, see flush_and_eject)
     """
     # Parse block size
     try:
@@ -521,6 +562,13 @@ def flash_image(image_source, target_device: str, block_size: str = '4M',
             if progress is not None:
                 progress.stop()
         
+        if is_macos_whole_disk(target_device):
+            ejected = flush_and_eject(device_file.fileno(), target_device)
+            device_file.close()
+            device_file = None
+            logger.info(f"Successfully flashed {bytes_written} bytes to {target_device}")
+            return ejected
+
         # Sync to ensure all data is written to disk
         logger.info("Syncing data to disk...")
         try:
@@ -529,7 +577,7 @@ def flash_image(image_source, target_device: str, block_size: str = '4M',
             logger.debug("Synced device file descriptor")
         except OSError as e:
             logger.warning(f"Could not sync device file descriptor: {e}")
-        
+
         # Close the device file before syncing filesystem
         if device_file:
             try:
@@ -537,7 +585,7 @@ def flash_image(image_source, target_device: str, block_size: str = '4M',
                 device_file = None
             except Exception as e:
                 logger.warning(f"Error closing device file: {e}")
-        
+
         # Sync the entire filesystem to ensure all buffers are flushed
         try:
             result = subprocess.run(
@@ -559,6 +607,7 @@ def flash_image(image_source, target_device: str, block_size: str = '4M',
             logger.warning(f"Error running sync command: {e}")
         
         logger.info(f"Successfully flashed {bytes_written} bytes to {target_device}")
+        return False
         
     except Exception as e:
         logger.error(f"Error during flashing: {e}")
