@@ -7,6 +7,8 @@ and this project uses [Semantic Versioning](https://semver.org/) (see "Versionin
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-14
+
 ### Added
 
 - Flash compressed images directly: `.img.xz`, `.img.gz`, `.img.bz2` (and `.iso.*`), and `.zip` files containing one image. They are decompressed while writing, separately for each device, without a temporary file ([#4](https://github.com/trackIT-Systems/tsflash/issues/4))
@@ -62,7 +64,8 @@ Initial release, for Linux (Raspberry Pi OS) with Python 3.7+.
 - USB 3.0 hubs are merged with their USB 2.0 half, so every physical port is listed once
 - TUI and daemon refuse to start while `devmon` is running
 
-[Unreleased]: https://github.com/trackIT-Systems/tsflash/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/trackIT-Systems/tsflash/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/trackIT-Systems/tsflash/releases/tag/v0.4.0
 [0.3.0]: https://github.com/trackIT-Systems/tsflash/releases/tag/v0.3.0
 [0.2.0]: https://github.com/trackIT-Systems/tsflash/releases/tag/v0.2.0
 [0.1.0]: https://github.com/trackIT-Systems/tsflash/releases/tag/v0.1.0
