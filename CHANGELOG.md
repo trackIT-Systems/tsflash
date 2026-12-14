@@ -7,6 +7,8 @@ and this project uses [Semantic Versioning](https://semver.org/) (see "Versionin
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-14
+
 ### Fixed
 
 - macOS: flashing reported success while the end of the image could still be in the device's write cache, and was lost when the device was unplugged or reset right after flashing (seen with compute modules in rpiboot mass storage mode). Flashed disks are now ejected on the still-open raw device, which waits until all data is written; a failed eject marks the flash as failed ([#6](https://github.com/trackIT-Systems/tsflash/issues/6))
@@ -69,7 +71,8 @@ Initial release, for Linux (Raspberry Pi OS) with Python 3.7+.
 - USB 3.0 hubs are merged with their USB 2.0 half, so every physical port is listed once
 - TUI and daemon refuse to start while `devmon` is running
 
-[Unreleased]: https://github.com/trackIT-Systems/tsflash/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/trackIT-Systems/tsflash/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/trackIT-Systems/tsflash/releases/tag/v0.4.1
 [0.4.0]: https://github.com/trackIT-Systems/tsflash/releases/tag/v0.4.0
 [0.3.0]: https://github.com/trackIT-Systems/tsflash/releases/tag/v0.3.0
 [0.2.0]: https://github.com/trackIT-Systems/tsflash/releases/tag/v0.2.0
