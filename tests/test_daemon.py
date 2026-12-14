@@ -55,7 +55,8 @@ def env(tmp_path, image_file, monkeypatch):
         return images[-1]
 
     monkeypatch.setattr(daemon, "PortMonitor", FakeMonitor)
-    monkeypatch.setattr(daemon, "create_image_mmap", make_image)
+    monkeypatch.setattr(daemon, "open_image", make_image)
+    monkeypatch.setattr(daemon, "log_image", lambda *a: None)
     monkeypatch.setattr(daemon, "enumerate_all_usb_ports", lambda: PORTS)
     monkeypatch.setattr(daemon.signal, "signal", lambda signum, handler: handlers.update({signum: handler}))
 
@@ -133,7 +134,7 @@ def test_unreadable_image_fails(env, monkeypatch, caplog):
     def fail(path):
         raise OSError("mmap failed")
 
-    monkeypatch.setattr(daemon, "create_image_mmap", fail)
+    monkeypatch.setattr(daemon, "open_image", fail)
 
     assert daemon.run_daemon(env.write_config()) == 1
     assert FakeMonitor.instances == []

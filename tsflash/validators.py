@@ -8,12 +8,18 @@ import re
 import stat
 import subprocess
 
+from .image import IMAGE_SUFFIXES, RAW, detect_format, suffix_format
+
 logger = logging.getLogger(__name__)
 
 
 def validate_image_file(path):
     """
-    Validate that a file exists and is an uncompressed OS image.
+    Validate that a file exists and is a supported OS image: .img or .iso,
+    optionally compressed (.img.xz, .img.gz, .img.bz2, or .zip holding one image).
+
+    The file content must match its name, so that a compressed file named
+    .img is not flashed as raw data and vice versa.
 
     Args:
         path: Path to the image file
@@ -27,35 +33,22 @@ def validate_image_file(path):
     if not os.path.isfile(path):
         return False, f"Path is not a file: {path}"
 
-    # Check file extension
-    ext = os.path.splitext(path)[1].lower()
-    valid_extensions = {".img", ".iso"}
+    expected = suffix_format(os.path.basename(path))
+    if expected is None:
+        return False, (f"Unsupported file name: {os.path.basename(path)}. "
+                       f"Supported: {', '.join(IMAGE_SUFFIXES)}")
 
-    if ext not in valid_extensions:
-        return False, f"Unsupported file extension: {ext}. Only .img and .iso files are supported."
-
-    # Check magic bytes
     try:
-        with open(path, "rb") as f:
-            magic = f.read(8)
-
-        # ISO 9660 magic bytes (for .iso files)
-        # ISO 9660 files start with specific sector structure
-        if ext == ".iso":
-            # Check for ISO 9660 signature at offset 32768 (0x8000) or check first sector
-            # For simplicity, we'll check if it's a valid ISO by looking at common patterns
-            # Most ISO files have recognizable structure, but we'll be lenient
-            # and just verify it's not obviously wrong
-            if len(magic) < 8:
-                return False, "File appears to be empty or too small"
-        # For .img files, we'll accept any binary file as valid
-        # Raw disk images don't have a standard magic byte signature
-        elif ext == ".img":
-            if len(magic) < 1:
-                return False, "File appears to be empty"
-
-    except IOError as e:
+        if os.path.getsize(path) == 0:
+            return False, "File appears to be empty"
+        actual = detect_format(path)
+    except OSError as e:
         return False, f"Cannot read file: {e}"
+
+    if actual != expected:
+        if actual == RAW:
+            return False, f"File is named like a {expected} archive but is not {expected}-compressed: {path}"
+        return False, f"File is {actual}-compressed but its name does not say so: {path}"
 
     logger.debug(f"Image file validation passed: {path}")
     return True, None

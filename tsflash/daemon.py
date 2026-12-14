@@ -6,8 +6,9 @@ import sys
 from typing import Optional
 
 from .config import load_config
-from .flash import create_image_mmap
-from .monitor import PortMonitor, find_monitor_port
+from .flash import parse_block_size
+from .image import log_image, open_image
+from .monitor import DEFAULT_MAX_WORKERS, PortMonitor, find_monitor_port
 from .usb import enumerate_all_usb_ports
 
 logger = logging.getLogger(__name__)
@@ -67,13 +68,13 @@ def run_daemon(config_path: Optional[str] = None, log_level: Optional[str] = Non
         logger.info(f"Block size: {config.block_size}")
         logger.info(f"Stable delay: {config.stable_delay}s")
         
-        # Create memory-mapped image for efficient parallel access
+        # Raw images are memory-mapped once; compressed ones are decompressed per device
         try:
-            image = create_image_mmap(config.image_path)
-            logger.info("Image file memory-mapped for efficient parallel flashing")
-        except IOError as e:
-            logger.error(f"Could not create memory-mapped image: {e}")
+            image = open_image(config.image_path)
+        except (IOError, ValueError) as e:
+            logger.error(f"Could not open image: {e}")
             return 1
+        log_image(image, DEFAULT_MAX_WORKERS, parse_block_size(config.block_size))
         
         try:
             # Find monitor port

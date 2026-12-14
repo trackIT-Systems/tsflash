@@ -1,10 +1,13 @@
 import io
+import lzma
 import threading
 
 import pytest
+from conftest import compress
 
 from tsflash import flash
 from tsflash.flash import FlashAborted, flash_image, parse_block_size
+from tsflash.image import ImageReadError, open_image
 
 
 @pytest.mark.parametrize("value, expected", [
@@ -112,3 +115,121 @@ def test_flash_image_does_not_create_missing_target(tmp_path, mapped_image):
 def test_flash_image_invalid_block_size(tmp_path, mapped_image):
     with pytest.raises(ValueError):
         flash_image(mapped_image, str(tmp_path / "target"), "0M", non_interactive=True)
+
+
+# ---------------------------------------------------------------- compressed images
+
+@pytest.mark.parametrize("non_interactive", [True, False])
+def test_flash_compressed_writes_exact_copy(tmp_path, image_file, compressed_file, non_interactive):
+    target = tmp_path / "target"
+    target.touch()
+    calls = []
+    image = open_image(str(compressed_file))
+
+    flash_image(image, str(target), "300K", non_interactive=non_interactive,
+                progress_callback=lambda *args: calls.append(args))
+
+    assert target.read_bytes() == image_file.read_bytes()
+    size = image_file.stat().st_size
+    assert calls[-1] == (size, image.size, 100.0)
+    percents = [c[2] for c in calls]
+    assert percents == sorted(percents)
+
+
+@pytest.mark.parametrize("fmt", ["gzip", "bz2"])
+def test_flash_unknown_size_reports_progress_without_total(tmp_path, image_file, fmt):
+    target = tmp_path / "target"
+    target.touch()
+    calls = []
+
+    flash_image(open_image(str(compress(image_file, fmt))), str(target), "64K", non_interactive=True,
+                progress_callback=lambda *args: calls.append(args))
+
+    assert all(total is None for _, total, _ in calls)
+    assert 0 < calls[0][2] < 100 and calls[-1][2] == 100.0
+    assert calls[-1][0] == image_file.stat().st_size
+
+
+def test_flash_unknown_size_larger_than_target_fails(tmp_path, image_file):
+    target = tmp_path / "target"
+    target.write_bytes(b"\0" * 100 * 1024)  # "device" of 100 KiB
+
+    with pytest.raises(IOError, match="larger than target"):
+        flash_image(open_image(str(compress(image_file, "gzip"))), str(target), "64K", non_interactive=True)
+    assert target.stat().st_size == 100 * 1024
+
+
+def test_flash_known_compressed_size_checked_up_front(tmp_path, image_file):
+    target = tmp_path / "target"
+    target.write_bytes(b"\0" * 1024)
+
+    with pytest.raises(IOError, match="larger than target"):
+        flash_image(open_image(str(compress(image_file, "xz"))), str(target), "4M", non_interactive=True)
+    assert target.read_bytes() == b"\0" * 1024
+
+
+def test_flash_truncated_archive_fails(tmp_path, image_file):
+    path = compress(image_file, "gzip")
+    path.write_bytes(path.read_bytes()[:-1000])
+    target = tmp_path / "target"
+    target.touch()
+
+    with pytest.raises(ImageReadError):
+        flash_image(open_image(str(path)), str(target), "64K", non_interactive=True)
+
+
+def test_flash_fails_if_data_ends_before_indexed_size(tmp_path):
+    """Python's lzma stops at padding between xz streams; the index size catches that."""
+    path = tmp_path / "padded.img.xz"
+    path.write_bytes(lzma.compress(b"a" * 1000) + b"\0" * 8 + lzma.compress(b"b" * 1000))
+    target = tmp_path / "target"
+    target.touch()
+
+    with pytest.raises(ImageReadError, match="ended after 1000 of 2000 bytes"):
+        flash_image(open_image(str(path)), str(target), "64K", non_interactive=True)
+
+
+def test_flash_compressed_cancel(tmp_path, image_file):
+    cancel = threading.Event()
+    target = tmp_path / "target"
+    target.touch()
+
+    with pytest.raises(FlashAborted):
+        flash_image(open_image(str(compress(image_file, "xz"))), str(target), "64K", non_interactive=True,
+                    progress_callback=lambda *a: cancel.set(), cancel_event=cancel)
+    assert target.stat().st_size == 64 * 1024
+
+
+def test_flash_one_compressed_image_to_several_devices_in_parallel(tmp_path, image_file, compressed_file):
+    image = open_image(str(compressed_file))
+    targets = [tmp_path / f"target{i}" for i in range(3)]
+    errors = []
+
+    def job(target):
+        target.touch()
+        try:
+            flash_image(image, str(target), "128K", non_interactive=True)
+        except Exception as e:  # pragma: no cover - reported below
+            errors.append(e)
+
+    threads = [threading.Thread(target=job, args=(t,)) for t in targets]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    assert all(t.read_bytes() == image_file.read_bytes() for t in targets)
+
+
+def test_compressed_last_chunk_is_padded_to_sector(tmp_path, image_file, monkeypatch):
+    monkeypatch.setattr(flash, "device_geometry", lambda fd: (0, 512))
+    target = tmp_path / "target"
+    target.touch()
+
+    flash_image(open_image(str(compress(image_file, "bz2"))), str(target), "300K", non_interactive=True)
+
+    data = image_file.read_bytes()
+    written = target.read_bytes()
+    assert len(written) % 512 == 0 and len(written) - len(data) < 512
+    assert written[:len(data)] == data and written[len(data):] == b"\0" * (len(written) - len(data))
+

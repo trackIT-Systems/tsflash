@@ -46,6 +46,9 @@ COMPLETED = 'completed'
 FAILED = 'failed'
 IGNORED = 'ignored'
 
+# Maximum number of parallel flash operations
+DEFAULT_MAX_WORKERS = 10
+
 
 def find_monitor_port(ports_data: Dict, config_port: Optional[str]) -> Optional[str]:
     """
@@ -118,12 +121,12 @@ class PortMonitor:
                  device_size: Callable[[str], Optional[int]] = block_device_size,
                  poll_interval: float = 1.0,
                  rpiboot_timeout: float = 60.0,
-                 max_workers: int = 10):
+                 max_workers: int = DEFAULT_MAX_WORKERS):
         """
         Args:
             monitor_port: USB hub port to monitor (e.g., "1-2")
             config: DaemonConfig (uses image_path, block_size, stable_delay)
-            image: MappedImage to flash (owned by the caller)
+            image: Image to flash (owned by the caller)
             enumerate_ports, boot_device, flash, system_disks, device_size:
                 Injectable dependencies (for testing)
             poll_interval: Seconds between USB scans

@@ -8,7 +8,8 @@ import sys
 
 from . import __version__
 from .daemon import run_daemon
-from .flash import create_image_mmap, flash_image
+from .flash import flash_image
+from .image import open_image
 from .rpiboot import run_rpiboot
 from .tui import run_tui
 from .usb import (
@@ -130,14 +131,13 @@ def cmd_flash(args):
         return 1
     
     # Flash the image
-    mapped_image = None
+    image = None
     try:
-        # Create memory-mapped image for efficient access
-        logger.debug(f"Creating memory-mapped image: {args.image_path}")
-        mapped_image = create_image_mmap(args.image_path)
+        # Raw images are memory-mapped, compressed ones decompressed while writing
+        logger.debug(f"Opening image: {args.image_path}")
+        image = open_image(args.image_path)
         
-        # Flash using mmap
-        flash_image(mapped_image, args.target, args.block_size, 
+        flash_image(image, args.target, args.block_size,
                    non_interactive=args.non_interactive, image_path=args.image_path)
         logger.info("Flash operation completed successfully")
         return 0
@@ -154,6 +154,9 @@ def cmd_flash(args):
     except Exception as e:
         logger.error(f"Unexpected error: {e}")
         return 1
+    finally:
+        if image is not None:
+            image.close()
 
 
 def cmd_usb(args):
@@ -283,7 +286,7 @@ def main():
     flash_parser.add_argument(
         'image_path',
         metavar='IMAGE-PATH',
-        help='Path to the OS image file (.img or .iso)'
+        help='Path to the OS image file (.img or .iso, optionally compressed: .img.xz, .img.gz, .img.bz2, .zip)'
     )
     flash_parser.add_argument(
         'target',

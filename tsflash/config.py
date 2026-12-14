@@ -36,6 +36,10 @@ class DaemonConfig:
         
         if not os.path.isfile(self.image_path):
             raise ValueError(f"Image path is not a file: {self.image_path}")
+        from .validators import validate_image_file
+        is_valid, error = validate_image_file(self.image_path)
+        if not is_valid:
+            raise ValueError(error)
         
         # Optional: port (USB port to monitor)
         self.port = config_dict.get('port')

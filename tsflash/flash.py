@@ -2,49 +2,25 @@
 
 import fcntl
 import logging
-import mmap
 import os
 import platform
 import re
 import struct
 import subprocess
 import time
-from typing import Union
 
 from rich.console import Console
 from rich.progress import (
     BarColumn,
     DownloadColumn,
     Progress,
+    TaskProgressColumn,
     TextColumn,
     TimeRemainingColumn,
     TransferSpeedColumn,
 )
 
-
-class MappedImage:
-    """Wrapper for memory-mapped image file that keeps file handle alive."""
-    
-    def __init__(self, mmap_obj: mmap.mmap, file_handle):
-        self.mmap = mmap_obj
-        self._file_handle = file_handle
-    
-    def __len__(self):
-        return len(self.mmap)
-    
-    def __getitem__(self, key):
-        return self.mmap[key]
-    
-    def close(self):
-        """Close both the mmap and file handle."""
-        try:
-            self.mmap.close()
-        except Exception:
-            pass
-        try:
-            self._file_handle.close()
-        except Exception:
-            pass
+from .image import Image, ImageReadError, MappedImage, create_image_mmap  # noqa: F401 (re-exported)
 
 logger = logging.getLogger(__name__)
 
@@ -96,42 +72,6 @@ def parse_block_size(block_size_str):
     if size <= 0:
         raise ValueError(f"Block size must be positive: {block_size_str}")
     return size
-
-
-def create_image_mmap(image_path: str) -> MappedImage:
-    """
-    Create a memory-mapped view of the image file for efficient access.
-    
-    Args:
-        image_path: Path to the image file
-        
-    Returns:
-        MappedImage wrapper containing the mmap and file handle
-        
-    Raises:
-        IOError: If the file cannot be opened or mapped
-    """
-    try:
-        # Open file in read-only mode
-        image_file = open(image_path, 'rb')
-        
-        # Get file size
-        file_size = image_file.seek(0, 2)  # Seek to end
-        image_file.seek(0)  # Reset to beginning
-        
-        if file_size == 0:
-            image_file.close()
-            raise IOError(f"Image file is empty: {image_path}")
-        
-        # Create memory-mapped file (read-only, shared)
-        # Note: We don't close image_file here - it needs to stay open while mmap is active
-        image_mmap = mmap.mmap(image_file.fileno(), 0, access=mmap.ACCESS_READ)
-        
-        logger.debug(f"Memory-mapped image file: {file_size} bytes ({file_size / (1024*1024):.2f} MB)")
-        return MappedImage(image_mmap, image_file)
-        
-    except IOError as e:
-        raise IOError(f"Cannot create memory-mapped image: {e}") from e
 
 
 # macOS <sys/disk.h>: _IOR('d', 24, uint32_t) and _IOR('d', 25, uint64_t)
@@ -241,24 +181,36 @@ def unmount_device(device):
     return True
 
 
-def flash_image(image_source: Union[MappedImage, mmap.mmap], target_device: str, block_size: str = '4M', 
+def _format_size(n: float) -> str:
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if n < 1024 or unit == "GiB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.2f} {unit}"
+        n /= 1024
+
+
+def flash_image(image_source, target_device: str, block_size: str = '4M',
                 non_interactive: bool = False, image_path: str = None, progress_callback=None,
                 cancel_event=None):
     """
-    Flash an image file to a block device using pure Python.
+    Flash an image to a block device using pure Python.
+    
+    Compressed images are decompressed while writing; nothing is stored on disk.
     
     Args:
-        image_source: MappedImage wrapper or memory-mapped file object (mmap.mmap) containing the image
+        image_source: Image (from open_image), or a MappedImage / mmap.mmap of a raw image
         target_device: Path to the target block device
         block_size: Block size for reading/writing (default: '4M')
         non_interactive: If True, use logging instead of progress bar (default: False)
         image_path: Optional path string for logging
-        progress_callback: Optional callback function(bytes_written, total_bytes, percent) for progress updates
+        progress_callback: Optional callback function(bytes_written, total_bytes, percent) for progress
+                           updates; total_bytes is None if the uncompressed size is unknown, percent
+                           is then estimated from the compressed bytes read
         cancel_event: Optional threading.Event; when set, flashing stops before the next
                       chunk and FlashAborted is raised (the device is left incomplete)
         
     Raises:
         IOError: If there's an I/O error during flashing
+        ImageReadError: If a compressed image is corrupt or truncated
         PermissionError: If there are permission issues
         ValueError: If block_size format is invalid
         FlashAborted: If cancel_event was set during flashing
@@ -270,16 +222,13 @@ def flash_image(image_source: Union[MappedImage, mmap.mmap], target_device: str,
     except ValueError as e:
         raise ValueError(f"Invalid block size '{block_size}': {e}") from e
     
-    # Handle both MappedImage wrapper and raw mmap objects
-    if isinstance(image_source, MappedImage):
-        image_mmap = image_source.mmap
+    image = image_source if isinstance(image_source, Image) else Image.from_mapped(image_source, image_path)
+    file_size = image.size  # None if unknown (gzip, bz2, unusual xz)
+    display_path = image_path or image.path or "memory-mapped image"
+    if file_size is not None:
+        logger.info(f"Image size: {file_size} bytes ({file_size / (1024*1024):.2f} MB)")
     else:
-        image_mmap = image_source
-    
-    # Get file size from mmap
-    file_size = len(image_mmap)
-    display_path = image_path or "memory-mapped image"
-    logger.info(f"Image file size: {file_size} bytes ({file_size / (1024*1024):.2f} MB)")
+        logger.info(f"Image size: unknown ({image.format}-compressed, {image.compressed_size} bytes)")
     
     # Unmount device first
     if not unmount_device(target_device):
@@ -291,6 +240,7 @@ def flash_image(image_source: Union[MappedImage, mmap.mmap], target_device: str,
         logger.debug(f"Writing via raw device {write_path}")
     
     device_file = None
+    stream = None
     
     try:
         # Open block device for writing (unbuffered; data is fsync'ed at the end).
@@ -311,25 +261,37 @@ def flash_image(image_source: Union[MappedImage, mmap.mmap], target_device: str,
             # Raw devices only accept whole sectors
             chunk_size += sector_size - chunk_size % sector_size
             logger.debug(f"Rounded chunk size up to {chunk_size} bytes (sector size {sector_size})")
-        # The last chunk is padded to a whole sector
-        padded_size = -(-file_size // sector_size) * sector_size
         
         # Refuse to write an image that does not fit on the target device
-        # (device_size is 0 if it cannot be determined)
-        if device_size and padded_size > device_size:
+        # (device_size is 0 if it cannot be determined). The last chunk is
+        # padded to a whole sector. With an unknown size, this is checked
+        # before every write instead.
+        if device_size and file_size is not None and -(-file_size // sector_size) * sector_size > device_size:
             raise IOError(
                 f"Image ({file_size} bytes) is larger than target device "
                 f"{target_device} ({device_size} bytes)"
             )
         
+        stream = image.open_stream()
         bytes_written = 0
         log_interval = 5.0  # Log progress every 5 seconds in non-interactive mode
+        start_time = time.monotonic()
+        
+        def percent_done():
+            if file_size:
+                return bytes_written / file_size * 100
+            if image.compressed_size:
+                return min(stream.position / image.compressed_size * 100, 99.9)
+            return 0.0
         
         if non_interactive:
-            logger.info(f"Writing {file_size} bytes ({file_size / (1024*1024):.2f} MB) to {target_device}")
+            if file_size is not None:
+                logger.info(f"Writing {file_size} bytes ({file_size / (1024*1024):.2f} MB) to {target_device}")
+            else:
+                logger.info(f"Writing image of unknown size to {target_device}")
             last_log_time = time.time()  # Initialize for first progress log
             progress = None
-        else:
+        elif file_size is not None:
             # Interactive mode: progress bar on stderr
             progress = Progress(
                 TextColumn("{task.description}"),
@@ -341,20 +303,37 @@ def flash_image(image_source: Union[MappedImage, mmap.mmap], target_device: str,
             )
             progress_task = progress.add_task(target_device, total=file_size)
             progress.start()
+        else:
+            # Unknown size: the bar follows the compressed bytes read
+            progress = Progress(
+                TextColumn("{task.description}"),
+                BarColumn(),
+                TaskProgressColumn(),
+                TextColumn("{task.fields[written]}"),
+                TimeRemainingColumn(),
+                console=Console(stderr=True),
+            )
+            progress_task = progress.add_task(target_device, total=100.0, written="")
+            progress.start()
         
         try:
-            offset = 0
-            while offset < file_size:
+            while True:
                 if cancel_event is not None and cancel_event.is_set():
                     raise FlashAborted(
                         f"Flashing {target_device} aborted after {bytes_written} bytes"
                     )
                 
-                end_offset = min(offset + chunk_size, file_size)
-                data = image_mmap[offset:end_offset]
-                if len(data) % sector_size:
+                data = stream.read_chunk(chunk_size)
+                if not data:
+                    break
+                data_len = len(data)
+                if data_len % sector_size:
                     # Last chunk: pad with zeros to a whole sector
-                    data += b"\0" * (sector_size - len(data) % sector_size)
+                    data += b"\0" * (sector_size - data_len % sector_size)
+                if device_size and bytes_written + len(data) > device_size:
+                    raise IOError(
+                        f"Image is larger than target device {target_device} ({device_size} bytes)"
+                    )
                 chunk = memoryview(data)
                 
                 try:
@@ -365,7 +344,7 @@ def flash_image(image_source: Union[MappedImage, mmap.mmap], target_device: str,
                         n = device_file.write(chunk[chunk_written:])
                         if not n:
                             raise IOError(
-                                f"Short write at offset {offset + chunk_written} "
+                                f"Short write at offset {bytes_written + chunk_written} "
                                 f"(device full or removed?)"
                             )
                         chunk_written += n
@@ -375,11 +354,8 @@ def flash_image(image_source: Union[MappedImage, mmap.mmap], target_device: str,
                     raise IOError(f"Error writing to device: {e}") from e
                 
                 # Progress counts image bytes, not sector padding
-                bytes_written += end_offset - offset
-                offset = end_offset
-                
-                # Calculate progress
-                percent = (bytes_written / file_size * 100) if file_size > 0 else 0
+                bytes_written += data_len
+                percent = percent_done()
                 
                 # Call progress callback if provided
                 if progress_callback:
@@ -389,16 +365,36 @@ def flash_image(image_source: Union[MappedImage, mmap.mmap], target_device: str,
                         logger.debug(f"Error in progress callback: {e}")
                 
                 if progress is not None:
-                    progress.update(progress_task, completed=bytes_written)
+                    if file_size is not None:
+                        progress.update(progress_task, completed=bytes_written)
+                    else:
+                        speed = bytes_written / max(time.monotonic() - start_time, 1e-6)
+                        progress.update(progress_task, completed=percent,
+                                        written=f"{_format_size(bytes_written)} @ {_format_size(speed)}/s")
                 else:
                     # Log progress periodically
                     current_time = time.time()
                     if (current_time - last_log_time) >= log_interval:
+                        total_str = f"{file_size / (1024*1024):.2f} MB" if file_size is not None else "?"
                         logger.info(
                             f"{target_device}: Progress: {bytes_written / (1024*1024):.2f} MB / "
-                            f"{file_size / (1024*1024):.2f} MB ({percent:.1f}%)"
+                            f"{total_str} ({percent:.1f}%)"
                         )
                         last_log_time = current_time
+            
+            if bytes_written == 0:
+                raise ImageReadError("Image is empty")
+            if file_size is not None and bytes_written != file_size:
+                raise ImageReadError(f"Image ended after {bytes_written} of {file_size} bytes")
+            if file_size is None:
+                # Final update: the estimate from the compressed position stops short of 100%
+                if progress_callback:
+                    try:
+                        progress_callback(bytes_written, None, 100.0)
+                    except Exception as e:
+                        logger.debug(f"Error in progress callback: {e}")
+                if progress is not None:
+                    progress.update(progress_task, completed=100.0)
         finally:
             if progress is not None:
                 progress.stop()
@@ -447,7 +443,9 @@ def flash_image(image_source: Union[MappedImage, mmap.mmap], target_device: str,
         raise
     finally:
         # Cleanup
-        # Note: Don't close mmap here - it's managed by the caller
+        # Note: Don't close the image here - it's managed by the caller
+        if stream is not None:
+            stream.close()
         if device_file:
             try:
                 device_file.close()

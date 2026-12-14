@@ -77,6 +77,20 @@ def test_layout_renders_all_states():
         assert expected in text
 
 
+
+def test_progress_without_total_size():
+    """Compressed images of unknown size (gzip, bz2) show bytes written and speed only."""
+    ports = {"1-1": {"vendor_id": "1", "product_id": "2", "block_devices": []},
+             "1-1.1": {"vendor_id": "1", "product_id": "2", "block_devices": ["/dev/sda"]}}
+    states = {"1-1.1": {"state": "flashing", "block_devices": ["/dev/sda"],
+                        "progress": {"percent": 30.0, "bytes_written": 1 << 30,
+                                     "total_bytes": None, "start_time": time.time() - 64}}}
+    console = Console(width=120, height=12, record=True, force_terminal=False)
+    console.print(_create_layout(Config(), "1-1", ports, states, [], 120, False, 1))
+    text = console.export_text()
+    assert "30.0%" in text and "1.0 GB @" in text and "1.0 GB /" not in text
+
+
 DRIVER = """
 import sys
 import tsflash.monitor as monitor, tsflash.tui as tui

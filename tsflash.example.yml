@@ -1,7 +1,8 @@
 # tsflashd Configuration File
 # Copy this file to /boot/firmware/tsflash.yml (default location)
 
-# Path to the image file to flash to devices
+# Path to the image file to flash to devices: .img or .iso, or compressed
+# (.img.xz, .img.gz, .img.bz2, or a .zip containing one .img/.iso)
 image_path: /data/tsupdate/tsOS-base-arm64-2025.12.6.img
 
 # USB port to monitor (optional - auto-detects first hub if not specified)

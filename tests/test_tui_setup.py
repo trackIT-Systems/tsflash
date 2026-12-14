@@ -290,3 +290,11 @@ def test_tui_without_image_needs_a_terminal(monkeypatch):
     args = argparse.Namespace(image_path=None, port=None, block_size="4M", stable_delay=3.0,
                               verbose=False, quiet=False)
     assert cli.cmd_tui(args) == 1
+
+
+def test_find_images_includes_compressed(tmp_path):
+    for i, name in enumerate(["a.img.xz", "b.iso.gz", "c.img.bz2", "d.zip", "e.tar.gz", "f.xz", "g.gz"]):
+        path = tmp_path / name
+        path.write_bytes(b"x")
+        os.utime(path, (1000 - i, 1000 - i))
+    assert [p.name for p in find_images(tmp_path)] == ["a.img.xz", "b.iso.gz", "c.img.bz2", "d.zip"]

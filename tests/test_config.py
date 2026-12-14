@@ -42,3 +42,23 @@ def test_load_config(tmp_path, image_file):
     config = load_config(str(path))
     assert config.log_level == "DEBUG"
     assert config.stable_delay == 1.0
+
+
+def test_compressed_image(image_file):
+    from conftest import compress
+    assert make(compress(image_file, "xz")).image_path.endswith(".img.xz")
+
+
+def test_image_content_must_match_name(tmp_path, image_file):
+    from conftest import compress
+    wrong = tmp_path / "wrong.img"
+    wrong.write_bytes(compress(image_file, "gzip").read_bytes())
+    with pytest.raises(ValueError, match="gzip-compressed"):
+        make(wrong)
+
+
+def test_unsupported_image_name(tmp_path):
+    path = tmp_path / "image.txt"
+    path.write_bytes(b"\0" * 10)
+    with pytest.raises(ValueError, match="Unsupported file name"):
+        make(path)

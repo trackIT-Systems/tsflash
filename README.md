@@ -58,13 +58,19 @@ Each release also has a wheel and an sdist attached, which pip and pipx install 
 
 All commands that write to devices need root (see [Running as root](#running-as-root)). `-v` (debug) and `-q` (warnings only) are global options and go before the command.
 
+### Images
+
+`IMAGE` is a raw `.img` or `.iso`, or a compressed one: `.img.xz`, `.img.gz`, `.img.bz2` (also `.iso.*`), or a `.zip` that contains exactly one `.img` or `.iso`. The file content must match its name. Compressed images are decompressed while writing, nothing is unpacked to disk.
+
+When several devices are flashed at once, each decompresses the image on its own; the compressed file is small enough to stay in the page cache, so it is read from disk only once. Decompression takes one CPU core per running flash, and xz is the slowest format (roughly 40–60 MB/s per core on a Raspberry Pi 4); xz also needs memory equal to its dictionary size per device (8 MiB for the default preset, 64 MiB for `xz -9`). tsflash logs a warning if this could exceed half the memory. Progress shows a percentage for every format; the total size is shown for raw, `.xz` and `.zip` images, and a corrupt or truncated archive marks the device as `FAILED`.
+
 ### TUI
 
 ```bash
 sudo tsflash tui [IMAGE] [--port 1-2] [--block-size 4M] [--stable-delay 3]
 ```
 
-Without `IMAGE`, the TUI starts with a setup screen listing the `.img` and `.iso` files in the current directory (newest first) and the USB port tree. The newest image and the default hub are preselected. ↑/↓ change the selection, Enter confirms the image and then the hub, which starts monitoring; Esc goes back to the image and `q` quits. The lists update while the screen is shown, so a hub plugged in later appears and is selected. While monitoring, `s` returns to the setup screen with the current choices preselected.
+Without `IMAGE`, the TUI starts with a setup screen listing the images in the current directory (newest first) and the USB port tree. The newest image and the default hub are preselected. ↑/↓ change the selection, Enter confirms the image and then the hub, which starts monitoring; Esc goes back to the image and `q` quits. The lists update while the screen is shown, so a hub plugged in later appears and is selected. While monitoring, `s` returns to the setup screen with the current choices preselected.
 
 Monitors the default hub (or `--port`) and flashes each device after it has been connected for `--stable-delay` seconds. To quit, press `q` or `Ctrl+C` twice within 3 seconds; any other key cancels. Quitting or returning to setup aborts flash operations still running (returning to setup then also needs a second `s`), and the affected devices are listed as incomplete on exit.
 
@@ -89,7 +95,7 @@ Same behaviour as the TUI, without a user interface. Settings are read from `/bo
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `image_path` | required | Image to flash (`.img` or `.iso`) |
+| `image_path` | required | Image to flash (`.img`, `.iso`, or compressed: `.img.xz`, `.img.gz`, `.img.bz2`, `.zip`; see [Images](#images)) |
 | `port` | default hub | USB hub port to monitor, e.g. `1-2` |
 | `block_size` | `4M` | Write block size, e.g. `1M`, `512K` |
 | `stable_delay` | `3` | Seconds to wait after a device appears |

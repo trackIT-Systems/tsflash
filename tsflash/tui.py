@@ -21,11 +21,13 @@ from rich.table import Table, box
 from rich.text import Text
 
 from .config import DaemonConfig
-from .flash import create_image_mmap, parse_block_size
+from .flash import parse_block_size
+from .image import log_image, open_image
 from .keys import KeyReader
 from .monitor import (
     BOOTING,
     COMPLETED,
+    DEFAULT_MAX_WORKERS,
     FAILED,
     FLASHING,
     IGNORED,
@@ -200,7 +202,7 @@ def _create_ports_table(port_states: Dict[str, dict], ports_data: Dict, monitor_
         if state == FLASHING and progress_info:
             percent = progress_info.get('percent', 0.0)
             bytes_written = progress_info.get('bytes_written', 0)
-            total_bytes = progress_info.get('total_bytes', 0)
+            total_bytes = progress_info.get('total_bytes') or 0  # None: unknown size
 
             # Bar fills the cell; the percentage gets a fixed-width column
             progress_str = Table.grid(expand=True)
@@ -213,9 +215,12 @@ def _create_ports_table(port_states: Dict[str, dict], ports_data: Dict, monitor_
             )
 
             elapsed_time = time.time() - progress_info.get('start_time', time.time())
-            if total_bytes > 0 and elapsed_time > 0:
+            if bytes_written > 0 and elapsed_time > 0:
                 speed_str = _format_bytes(bytes_written / elapsed_time) + "/s"
-                info_text = f"{_format_bytes(bytes_written)} / {_format_bytes(total_bytes)} @ {speed_str}"
+                if total_bytes > 0:
+                    info_text = f"{_format_bytes(bytes_written)} / {_format_bytes(total_bytes)} @ {speed_str}"
+                else:
+                    info_text = f"{_format_bytes(bytes_written)} @ {speed_str}"
             else:
                 info_text = "Initializing..."
         elif state == WAITING:
@@ -400,7 +405,7 @@ def _start_from_setup(session: TerminalSession, port: Optional[str], settings: D
                 continue
             try:
                 config = make_config(str(screen.image), screen.port)
-                image = create_image_mmap(config.image_path)
+                image = open_image(config.image_path)
             except (ValueError, IOError) as e:
                 screen.message = str(e)
                 continue
@@ -410,7 +415,7 @@ def _start_from_setup(session: TerminalSession, port: Optional[str], settings: D
                 screen.update_ports(ports_data)
                 screen.message = f"Port {config.port} is gone"
                 continue
-            logger.info("Image file memory-mapped for efficient parallel flashing")
+            log_image(image, DEFAULT_MAX_WORKERS, parse_block_size(config.block_size))
             return config, image, ports_data, screen.port
 
         if time.monotonic() - last_scan >= SETUP_RESCAN_INTERVAL:
@@ -526,12 +531,12 @@ def run_tui(
         if image_path is not None:
             config = make_config(image_path, port)
             try:
-                image = create_image_mmap(config.image_path)
-                logger.info("Image file memory-mapped for efficient parallel flashing")
-            except IOError as e:
-                _report_error(f"Could not create memory-mapped image: {e}")
+                image = open_image(config.image_path)
+            except (IOError, ValueError) as e:
+                _report_error(f"Could not open image: {e}")
                 return 1
 
+            log_image(image, DEFAULT_MAX_WORKERS, parse_block_size(config.block_size))
             ports_data = enumerate_all_usb_ports()
             monitor_port = find_monitor_port(ports_data, config.port)
             if monitor_port is None:

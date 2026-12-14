@@ -18,10 +18,10 @@ from rich.segment import Segment
 from rich.table import Table
 from rich.text import Text
 
+from .image import suffix_format
 from .usb import find_first_usb_hub, port_sort_key
 from .usb_view import _format_size, build_tree
 
-IMAGE_SUFFIXES = (".img", ".iso")
 IMAGES = "images"
 PORTS = "ports"
 PAGE_STEP = 5
@@ -31,7 +31,7 @@ PORT_MARKER = "selected"
 
 
 def find_images(directory: Path) -> List[Path]:
-    """`.img` and `.iso` files in `directory`, newest first."""
+    """Image files (.img, .iso, also compressed) in `directory`, newest first."""
     images = []
     try:
         entries = list(Path(directory).iterdir())
@@ -39,7 +39,7 @@ def find_images(directory: Path) -> List[Path]:
         return []
     for path in entries:
         try:
-            if path.suffix.lower() in IMAGE_SUFFIXES and path.is_file():
+            if suffix_format(path.name) is not None and path.is_file():
                 images.append((path.stat().st_mtime, path))
         except OSError:
             continue
@@ -193,8 +193,8 @@ class SetupScreen:
         if self.images:
             images = Window(self._images_list(), IMAGE_MARKER)
         else:
-            images = Text("No .img or .iso files here. Start tsflash in the image's "
-                          "directory or pass the image: tsflash tui IMAGE", style="dim")
+            images = Text("No images (.img, .iso, .img.xz, .img.gz, .img.bz2, .zip) here. Start tsflash in "
+                          "the image's directory or pass the image: tsflash tui IMAGE", style="dim")
 
         if self.ports:
             trees = build_tree(self.ports, system_disks, device_size, self.port,

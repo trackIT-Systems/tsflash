@@ -136,3 +136,34 @@ def test_get_system_disks_through_device_mapper(fake_sysfs, tmp_path):
 
 def test_get_system_disks_skips_missing_mount_points(fake_sysfs, tmp_path):
     assert get_system_disks((str(tmp_path / "missing"),)) == set()
+
+
+# ---------------------------------------------------------------- image files
+
+def test_validate_image_file_accepts_raw_and_compressed(image_file, compressed_file):
+    from tsflash.validators import validate_image_file
+    assert validate_image_file(str(image_file)) == (True, None)
+    assert validate_image_file(str(compressed_file)) == (True, None)
+
+
+@pytest.mark.parametrize("name, content, message", [
+    ("a.img", b"\x1f\x8b\x08\0\0\0\0\0", "gzip-compressed but its name does not say so"),
+    ("a.img.xz", b"\0" * 100, "named like a xz archive but is not xz-compressed"),
+    ("a.img.gz", b"\xfd7zXZ\0\0\0", "xz-compressed but its name does not say so"),
+    ("a.img", b"", "empty"),
+    ("a.tar.gz", b"\x1f\x8b\x08\0", "Unsupported file name"),
+    ("a.txt", b"hello", "Unsupported file name"),
+])
+def test_validate_image_file_rejects(tmp_path, name, content, message):
+    from tsflash.validators import validate_image_file
+    path = tmp_path / name
+    path.write_bytes(content)
+    valid, error = validate_image_file(str(path))
+    assert not valid and message in error
+
+
+def test_validate_image_file_missing_and_directory(tmp_path):
+    from tsflash.validators import validate_image_file
+    assert "does not exist" in validate_image_file(str(tmp_path / "x.img"))[1]
+    (tmp_path / "d.img").mkdir()
+    assert "not a file" in validate_image_file(str(tmp_path / "d.img"))[1]

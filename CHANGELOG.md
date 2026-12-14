@@ -7,6 +7,14 @@ and this project uses [Semantic Versioning](https://semver.org/) (see "Versionin
 
 ## [Unreleased]
 
+### Added
+
+- Flash compressed images directly: `.img.xz`, `.img.gz`, `.img.bz2` (and `.iso.*`), and `.zip` files containing one image. They are decompressed while writing, separately for each device, without a temporary file ([#4](https://github.com/trackIT-Systems/tsflash/issues/4))
+
+### Changed
+
+- The daemon checks at startup that `image_path` is a supported image whose content matches its name
+
 ## [0.3.0] - 2026-12-09
 
 ### Changed
