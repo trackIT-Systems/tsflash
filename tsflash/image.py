@@ -49,6 +49,9 @@ IMAGE_SUFFIXES = {
 
 _RAW_MEMBER_SUFFIXES = (".img", ".iso")
 
+# Chunk buffers per flash: one being read into, one queued, one being written
+PIPELINE_BUFFERS = 3
+
 # Approximate decoder memory per stream (xz uses its dictionary size instead)
 _DECODER_MEMORY = {RAW: 0, GZIP: 32 * 1024, BZ2: 4 * 1024 * 1024, ZIP: 64 * 1024, XZ: 8 * 1024 * 1024}
 
@@ -422,7 +425,7 @@ def log_image(image: Image, parallel: int, chunk_size: int) -> None:
                 f"decompressed separately for each device")
     if image.format == XZ:
         logger.info(f"xz dictionary size: {_format_mib(image.decoder_memory)} per device")
-    needed = parallel * (image.decoder_memory + chunk_size)
+    needed = parallel * (image.decoder_memory + PIPELINE_BUFFERS * chunk_size)
     available = total_memory()
     if available and needed > available // 2:
         logger.warning(f"Flashing {parallel} devices in parallel may need up to {_format_mib(needed)} "

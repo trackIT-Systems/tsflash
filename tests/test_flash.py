@@ -1,6 +1,9 @@
+import errno
 import io
 import lzma
+import os
 import threading
+import time
 
 import pytest
 from conftest import compress
@@ -233,3 +236,125 @@ def test_compressed_last_chunk_is_padded_to_sector(tmp_path, image_file, monkeyp
     assert len(written) % 512 == 0 and len(written) - len(data) < 512
     assert written[:len(data)] == data and written[len(data):] == b"\0" * (len(written) - len(data))
 
+
+# ---------------------------------------------------------------- pipeline and O_DIRECT
+
+def test_reading_overlaps_writing(tmp_path, image_file, mapped_image, monkeypatch):
+    """The next chunks are read while the current one is being written."""
+    from tsflash.image import _RawStream
+
+    reads = []
+    real_read = _RawStream.read_chunk
+
+    def counting_read(self, n):
+        reads.append(n)
+        return real_read(self, n)
+
+    monkeypatch.setattr(_RawStream, "read_chunk", counting_read)
+    ahead = []
+
+    class SlowWriter(io.FileIO):
+        def write(self, b):
+            if not ahead:
+                deadline = time.monotonic() + 2
+                while len(reads) < 3 and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                ahead.append(len(reads))
+            return super().write(b)
+
+    real_open = open
+    monkeypatch.setattr(flash, "open", lambda p, m="r", buffering=-1:
+                        SlowWriter(p, "wb") if m == "wb" else real_open(p, m, buffering), raising=False)
+    target = tmp_path / "target"
+    target.touch()
+
+    flash_image(mapped_image, str(target), "64K", non_interactive=True)
+
+    assert ahead == [3]  # all pipeline buffers filled during the first write
+    assert target.read_bytes() == image_file.read_bytes()
+
+
+def test_read_error_while_writing_stops_the_flash(tmp_path, image_file):
+    path = compress(image_file, "bz2")
+    path.write_bytes(path.read_bytes()[:-5000])
+    target = tmp_path / "target"
+    target.touch()
+
+    with pytest.raises(ImageReadError):
+        flash_image(open_image(str(path)), str(target), "64K", non_interactive=True)
+    assert [t.name for t in threading.enumerate() if t.name == "flash-reader"] == []
+
+
+def test_direct_io_only_for_linux_block_devices(tmp_path, monkeypatch):
+    regular = tmp_path / "file"
+    regular.touch()
+    monkeypatch.setattr(flash.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(flash.os, "O_DIRECT", 0x4000, raising=False)
+    assert flash.use_direct_io(str(regular)) is False
+    monkeypatch.setattr(flash.stat, "S_ISBLK", lambda mode: True)
+    assert flash.use_direct_io(str(regular)) is True
+    monkeypatch.setattr(flash.platform, "system", lambda: "Darwin")
+    assert flash.use_direct_io(str(regular)) is False
+
+
+FAKE_O_DIRECT = 1 << 30
+
+
+@pytest.fixture
+def fake_direct_io(monkeypatch):
+    """Pretend the target is a Linux block device; records the open() flags."""
+    flags_seen = []
+    real_os_open = os.open
+
+    def fake_os_open(path, flags, *args):
+        if not flags & os.O_CREAT:  # not target.touch() or other file creation
+            flags_seen.append(flags)
+        if flags & FAKE_O_DIRECT and fake_os_open.reject:
+            raise OSError(errno.EINVAL, "Invalid argument")
+        return real_os_open(path, flags & ~FAKE_O_DIRECT, *args)
+
+    fake_os_open.reject = False
+    monkeypatch.setattr(flash.os, "O_DIRECT", FAKE_O_DIRECT, raising=False)
+    monkeypatch.setattr(flash.os, "open", fake_os_open)
+    monkeypatch.setattr(flash, "use_direct_io", lambda path: True)
+    return fake_os_open, flags_seen
+
+
+def test_direct_io_pads_to_logical_block_size(tmp_path, image_file, mapped_image, fake_direct_io):
+    _, flags_seen = fake_direct_io
+    target = tmp_path / "target"
+    target.touch()
+
+    flash_image(mapped_image, str(target), "300K", non_interactive=True)
+
+    assert flags_seen[0] & FAKE_O_DIRECT
+    data = image_file.read_bytes()
+    written = target.read_bytes()
+    # The ioctl fails on a regular file: aligned to 4096 bytes
+    assert len(written) % 4096 == 0 and len(written) - len(data) < 4096
+    assert written[:len(data)] == data and written[len(data):] == b"\0" * (len(written) - len(data))
+
+
+def test_direct_io_falls_back_when_unsupported(tmp_path, image_file, mapped_image, fake_direct_io):
+    fake_os_open, flags_seen = fake_direct_io
+    fake_os_open.reject = True
+    target = tmp_path / "target"
+    target.touch()
+
+    flash_image(mapped_image, str(target), "300K", non_interactive=True)
+
+    assert flags_seen[0] & FAKE_O_DIRECT and not flags_seen[1] & FAKE_O_DIRECT
+    assert target.read_bytes() == image_file.read_bytes()
+
+
+@pytest.mark.skipif(not hasattr(os, "O_DIRECT"), reason="needs O_DIRECT (Linux)")
+def test_real_direct_io_writes_exact_copy(tmp_path, image_file, compressed_file, monkeypatch):
+    """O_DIRECT on a regular file (if the filesystem supports it) with page-aligned buffers."""
+    monkeypatch.setattr(flash, "use_direct_io", lambda path: True)
+    target = tmp_path / "target"
+    target.touch()
+
+    flash_image(open_image(str(compressed_file)), str(target), "300K", non_interactive=True)
+
+    data = image_file.read_bytes()
+    assert target.read_bytes()[:len(data)] == data

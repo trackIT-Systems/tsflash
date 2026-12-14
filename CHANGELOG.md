@@ -14,6 +14,8 @@ and this project uses [Semantic Versioning](https://semver.org/) (see "Versionin
 ### Changed
 
 - The daemon checks at startup that `image_path` is a supported image whose content matches its name
+- Reading (and decompressing) the next chunks overlaps with writing the current one, so the CPU and the device no longer wait for each other
+- On Linux, devices are written with `O_DIRECT`, bypassing the page cache: parallel flashes no longer fill memory with unwritten data, the cached image stays in memory, and progress follows what the card has actually written
 
 ## [0.3.0] - 2026-12-09
 

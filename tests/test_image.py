@@ -218,7 +218,7 @@ def test_log_image_warns_when_memory_is_tight(tmp_path, caplog, monkeypatch):
     with caplog.at_level("INFO"):
         log_image(img, 10, 4 << 20)
     assert "xz dictionary size: 64.0 MiB" in caplog.text
-    assert "may need up to 680.0 MiB of 512.0 MiB" in caplog.text
+    assert "may need up to 760.0 MiB of 512.0 MiB" in caplog.text
 
 
 def test_log_image_no_warning_with_enough_memory(image_file, compressed_file, caplog, monkeypatch):

@@ -1,12 +1,17 @@
 """Core flashing functionality."""
 
+import errno
 import fcntl
 import logging
+import mmap
 import os
 import platform
+import queue
 import re
+import stat
 import struct
 import subprocess
+import threading
 import time
 
 from rich.console import Console
@@ -20,7 +25,7 @@ from rich.progress import (
     TransferSpeedColumn,
 )
 
-from .image import Image, ImageReadError, MappedImage, create_image_mmap  # noqa: F401 (re-exported)
+from .image import PIPELINE_BUFFERS, Image, ImageReadError, MappedImage, create_image_mmap  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
@@ -188,6 +193,122 @@ def _format_size(n: float) -> str:
         n /= 1024
 
 
+# Linux <linux/fs.h>: _IO(0x12, 104), logical sector size of a block device
+BLKSSZGET = 0x1268
+
+def use_direct_io(path: str) -> bool:
+    """
+    Whether to write to `path` with O_DIRECT: Linux block devices only.
+    
+    Buffered writes would pile up gigabytes of dirty pages per card in the page
+    cache (evicting the cached image, stalling the system, and making progress
+    run ahead of the card until the final fsync).
+    """
+    if platform.system() != 'Linux' or not hasattr(os, 'O_DIRECT'):
+        return False
+    try:
+        return stat.S_ISBLK(os.stat(path).st_mode)
+    except OSError:
+        return False
+
+
+def _open_device(write_path: str):
+    """Open the device for unbuffered writing; returns (file, direct_io)."""
+    # No O_CREAT/O_TRUNC: if the device vanished, open('wb') would silently
+    # create a regular file of that name (e.g. in /dev) instead of failing.
+    def _open(flags):
+        return open(os.open(write_path, flags), 'wb', buffering=0)
+    
+    try:
+        if use_direct_io(write_path):
+            try:
+                return _open(os.O_WRONLY | os.O_DIRECT), True
+            except OSError as e:
+                if e.errno != errno.EINVAL:
+                    raise
+                logger.debug(f"{write_path} does not support O_DIRECT, using buffered writes")
+        return _open(os.O_WRONLY), False
+    except PermissionError as e:
+        raise PermissionError(f"Cannot open block device (may need root privileges): {e}") from e
+    except IOError as e:
+        raise IOError(f"Cannot open block device: {e}") from e
+
+
+def _logical_block_size(fd: int) -> int:
+    """Logical sector size of a Linux block device (O_DIRECT alignment); 4096 if unknown."""
+    try:
+        return struct.unpack("i", fcntl.ioctl(fd, BLKSSZGET, b"\0" * 4))[0] or 4096
+    except OSError:
+        return 4096
+
+
+class _Prefetcher:
+    """
+    Reads (and decompresses) the next chunks in a background thread while the
+    current one is written, so the CPU and the device do not wait for each other.
+    
+    Chunks are copied into page-aligned buffers (anonymous mmaps), as O_DIRECT
+    requires. Each item is (buffer, length, percent) where percent is the progress
+    estimate at the end of that chunk; None marks the end of the image. Read
+    errors are re-raised by get().
+    """
+    
+    def __init__(self, stream, chunk_size: int, percent_of):
+        self._stream = stream
+        self._chunk_size = chunk_size
+        self._percent_of = percent_of
+        self._free = queue.Queue()
+        self._filled = queue.Queue()
+        self._buffers = [mmap.mmap(-1, chunk_size) for _ in range(PIPELINE_BUFFERS)]
+        for buf in self._buffers:
+            self._free.put(buf)
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="flash-reader", daemon=True)
+        self._thread.start()
+    
+    def _take_free(self):
+        while not self._stop.is_set():
+            try:
+                return self._free.get(timeout=0.1)
+            except queue.Empty:
+                continue
+        return None
+    
+    def _run(self):
+        bytes_read = 0
+        try:
+            while True:
+                buf = self._take_free()
+                if buf is None:
+                    return
+                data = self._stream.read_chunk(self._chunk_size)
+                if not data:
+                    self._filled.put(None)
+                    return
+                buf[:len(data)] = data
+                bytes_read += len(data)
+                self._filled.put((buf, len(data), self._percent_of(bytes_read, self._stream.position)))
+        except BaseException as e:  # handed to the writing thread
+            self._filled.put(e)
+    
+    def get(self):
+        item = self._filled.get()
+        if isinstance(item, BaseException):
+            raise item
+        return item
+    
+    def release(self, buf):
+        """Return a written buffer for reuse."""
+        self._free.put(buf)
+    
+    def close(self):
+        """Stop the reader thread and free the buffers (the stream is closed by the caller)."""
+        self._stop.set()
+        self._thread.join()
+        for buf in self._buffers:
+            buf.close()
+
+
 def flash_image(image_source, target_device: str, block_size: str = '4M',
                 non_interactive: bool = False, image_path: str = None, progress_callback=None,
                 cancel_event=None):
@@ -195,6 +316,8 @@ def flash_image(image_source, target_device: str, block_size: str = '4M',
     Flash an image to a block device using pure Python.
     
     Compressed images are decompressed while writing; nothing is stored on disk.
+    Reading and writing overlap (see _Prefetcher). On Linux, block devices are
+    written with O_DIRECT, bypassing the page cache.
     
     Args:
         image_source: Image (from open_image), or a MappedImage / mmap.mmap of a raw image
@@ -241,22 +364,16 @@ def flash_image(image_source, target_device: str, block_size: str = '4M',
     
     device_file = None
     stream = None
+    prefetcher = None
     
     try:
-        # Open block device for writing (unbuffered; data is fsync'ed at the end).
-        # No O_CREAT/O_TRUNC: if the device vanished, open('wb') would silently
-        # create a regular file of that name (e.g. in /dev) instead of failing.
-        try:
-            device_file = open(os.open(write_path, os.O_WRONLY), 'wb', buffering=0)
-            logger.debug(f"Opened block device: {write_path}")
-        except PermissionError as e:
-            raise PermissionError(
-                f"Cannot open block device (may need root privileges): {e}"
-            ) from e
-        except IOError as e:
-            raise IOError(f"Cannot open block device: {e}") from e
+        device_file, direct_io = _open_device(write_path)
+        logger.debug(f"Opened block device: {write_path}" + (" (O_DIRECT)" if direct_io else ""))
         
         device_size, sector_size = device_geometry(device_file.fileno())
+        if direct_io:
+            # O_DIRECT needs every write length to be a multiple of the logical sector size
+            sector_size = max(sector_size, _logical_block_size(device_file.fileno()))
         if chunk_size % sector_size:
             # Raw devices only accept whole sectors
             chunk_size += sector_size - chunk_size % sector_size
@@ -272,17 +389,18 @@ def flash_image(image_source, target_device: str, block_size: str = '4M',
                 f"{target_device} ({device_size} bytes)"
             )
         
+        def percent_of(bytes_read, position):
+            if file_size:
+                return bytes_read / file_size * 100
+            if image.compressed_size:
+                return min(position / image.compressed_size * 100, 99.9)
+            return 0.0
+        
         stream = image.open_stream()
+        prefetcher = _Prefetcher(stream, chunk_size, percent_of)
         bytes_written = 0
         log_interval = 5.0  # Log progress every 5 seconds in non-interactive mode
         start_time = time.monotonic()
-        
-        def percent_done():
-            if file_size:
-                return bytes_written / file_size * 100
-            if image.compressed_size:
-                return min(stream.position / image.compressed_size * 100, 99.9)
-            return 0.0
         
         if non_interactive:
             if file_size is not None:
@@ -323,24 +441,26 @@ def flash_image(image_source, target_device: str, block_size: str = '4M',
                         f"Flashing {target_device} aborted after {bytes_written} bytes"
                     )
                 
-                data = stream.read_chunk(chunk_size)
-                if not data:
+                item = prefetcher.get()
+                if item is None:
                     break
-                data_len = len(data)
-                if data_len % sector_size:
+                buf, data_len, percent = item
+                write_len = data_len
+                if write_len % sector_size:
                     # Last chunk: pad with zeros to a whole sector
-                    data += b"\0" * (sector_size - data_len % sector_size)
-                if device_size and bytes_written + len(data) > device_size:
+                    write_len += sector_size - write_len % sector_size
+                    buf[data_len:write_len] = b"\0" * (write_len - data_len)
+                if device_size and bytes_written + write_len > device_size:
                     raise IOError(
                         f"Image is larger than target device {target_device} ({device_size} bytes)"
                     )
-                chunk = memoryview(data)
+                chunk = memoryview(buf)[:write_len]
                 
                 try:
                     # Unbuffered (raw) writes may be short - loop until the
                     # whole chunk has been written.
                     chunk_written = 0
-                    while chunk_written < len(chunk):
+                    while chunk_written < write_len:
                         n = device_file.write(chunk[chunk_written:])
                         if not n:
                             raise IOError(
@@ -352,10 +472,12 @@ def flash_image(image_source, target_device: str, block_size: str = '4M',
                     raise PermissionError(f"Permission denied writing to device: {e}") from e
                 except IOError as e:
                     raise IOError(f"Error writing to device: {e}") from e
+                finally:
+                    chunk.release()
+                prefetcher.release(buf)
                 
                 # Progress counts image bytes, not sector padding
                 bytes_written += data_len
-                percent = percent_done()
                 
                 # Call progress callback if provided
                 if progress_callback:
@@ -442,8 +564,10 @@ def flash_image(image_source, target_device: str, block_size: str = '4M',
         logger.error(f"Error during flashing: {e}")
         raise
     finally:
-        # Cleanup
-        # Note: Don't close the image here - it's managed by the caller
+        # Cleanup; the image itself is managed by the caller.
+        # The reader thread must stop before its stream is closed.
+        if prefetcher is not None:
+            prefetcher.close()
         if stream is not None:
             stream.close()
         if device_file:
