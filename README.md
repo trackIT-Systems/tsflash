@@ -171,7 +171,7 @@ tsflash uses [Semantic Versioning](https://semver.org/). The public interface is
 
 Changes are recorded in [`CHANGELOG.md`](CHANGELOG.md) under `[Unreleased]`. To release:
 
-1. Set `__version__` in `tsflash/__init__.py`, move the `[Unreleased]` entries to a new version section in `CHANGELOG.md` and update the release in the [Installation](#installation) commands
+1. Set `version` in `pyproject.toml` (the only place; the code reads it from the installed package), move the `[Unreleased]` entries to a new version section in `CHANGELOG.md` and update the release in the [Installation](#installation) commands
 2. Commit, then tag the commit `vX.Y.Z` and push it with the tag (`git push --follow-tags`, or push the tag explicitly)
 
-For a pushed `v*` tag, CI checks that it matches `__version__` and, once the tests pass, creates a GitHub release with the version's `CHANGELOG.md` section as notes and the sdist and wheel attached.
+For a pushed `v*` tag, CI checks that it matches `version` in `pyproject.toml` and, once the tests pass, creates a GitHub release with the version's `CHANGELOG.md` section as notes and the sdist and wheel attached.

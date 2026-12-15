@@ -15,6 +15,10 @@ and this project uses [Semantic Versioning](https://semver.org/) (see "Versionin
 
 - TUI: the image and port are saved to `.tsflash.yml` in the current directory when monitoring starts, and the next `tsflash tui` there without `IMAGE` / `--port` resumes monitoring with them, skipping the setup screen. Command-line arguments win field by field; a saved image or hub that is gone falls back to the setup screen with the rest preselected. `--setup` always shows the setup screen (#2)
 
+### Changed
+
+- The version is set only in `pyproject.toml`; `tsflash.__version__` reads it from the installed package.
+
 ## [0.7.0] - 2026-12-15
 
 ### Added

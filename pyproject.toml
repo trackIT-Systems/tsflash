@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tsflash"
-dynamic = ["version"]
+version = "0.7.0"
 description = "Flash OS images to SD cards and Raspberry Pis connected to a USB hub"
 readme = "README.md"
 requires-python = ">=3.13"
@@ -37,9 +37,6 @@ test = ["pytest>=8", "pytest-cov>=6"]
 
 [tool.setuptools]
 packages = ["tsflash"]
-
-[tool.setuptools.dynamic]
-version = { attr = "tsflash.__version__" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
