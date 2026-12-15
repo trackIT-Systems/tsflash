@@ -38,6 +38,7 @@ from .monitor import (
     PortMonitor,
     find_monitor_port,
 )
+from .state import resolve_start, save_state
 from .streaming import StreamingImage, open_url_image
 from .tui_setup import SetupScreen, find_cached_images, find_images
 from .usb import block_device_size, enumerate_all_usb_ports, filter_ports_by_limit
@@ -406,7 +407,8 @@ def _start_from_setup(session: TerminalSession, port: Optional[str], settings: D
                       make_config: Callable[[str, str], DaemonConfig],
                       directory: Optional[str] = None, image_path: Optional[str] = None,
                       cache_dir: Optional[str] = None,
-                      open_source: Callable[..., object] = None):
+                      open_source: Callable[..., object] = None,
+                      message: Optional[str] = None):
     """
     Run the setup screen until the user starts or quits. The chosen image (a
     file or a URL) is opened by `open_source(source, progress)` in a thread,
@@ -420,6 +422,8 @@ def _start_from_setup(session: TerminalSession, port: Optional[str], settings: D
             return open_image(source)
     screen = SetupScreen(Path(directory or os.getcwd()), enumerate_all_usb_ports(), port,
                          image_path, cache_dir=cache_dir)
+    if message:
+        screen.message = message
     system_disks = get_system_disks()
     quit_requested = threading.Event()
     session.on_sigint = quit_requested.set
@@ -566,6 +570,7 @@ def run_tui(
     directory: Optional[str] = None,
     cache_dir: Optional[str] = None,
     stream: bool = True,
+    resume: bool = True,
 ) -> int:
     """
     Run the text-based UI for monitoring tsflash operations.
@@ -582,6 +587,8 @@ def run_tui(
             (default: $PIMOD_CACHE, else ~/.cache/tsflash)
         stream: Flash an image URL while it downloads (default), instead of
             downloading it completely first
+        resume: Without image_path, start monitoring with the image and port saved in
+            `.tsflash.yml` of `directory` (default); False always shows the setup screen
 
     Returns:
         Exit code (0 for success, non-zero for error)
@@ -607,6 +614,15 @@ def run_tui(
     try:
         parse_block_size(block_size)  # fail before the setup screen
         log_handler = _setup_logging(log_level)
+
+        # CLI arguments, else the image and port saved in this directory (.tsflash.yml)
+        state_dir = Path(directory or os.getcwd())
+        start = resolve_start(image_path, port, state_dir, enumerate_all_usb_ports(), resume)
+        port = start.port
+        image_path = start.image if start.monitor else None
+        setup_message = None if start.monitor else start.message
+        if start.monitor and start.message:
+            logger.info(start.message)
 
         if image_path is not None:
             config = make_config(image_path, port)
@@ -639,6 +655,8 @@ def run_tui(
                 _report_error(error_msg)
                 return 1
 
+        if not start.monitor:
+            image_path = start.image   # preselected on the setup screen
         aborted = []
         settings = {"Block size": block_size, "Stable delay": f"{stable_delay:g} s"}
         with TerminalSession() as session:
@@ -646,10 +664,14 @@ def run_tui(
                 if image is None:
                     started = _start_from_setup(session, port, settings, make_config,
                                                 directory, image_path, resolve_cache_dir(cache_dir),
-                                                open_source)
+                                                open_source, setup_message)
+                    setup_message = None
                     if started is None:
                         break
                     config, image, ports_data, monitor_port = started
+
+                # The next start in this directory resumes with these
+                save_state(state_dir, getattr(config, "source_url", None) or config.image_path, monitor_port)
 
                 monitor = PortMonitor(monitor_port, config, image)
                 monitor_thread = threading.Thread(target=monitor.run, daemon=True,

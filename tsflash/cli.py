@@ -306,6 +306,7 @@ def cmd_tui(args):
         log_level=log_level,
         cache_dir=getattr(args, 'cache_dir', None),
         stream=getattr(args, 'stream', True),
+        resume=not getattr(args, 'setup', False),
     )
 
 
@@ -450,6 +451,12 @@ def main():
         metavar='DIR',
         help='Directory for downloaded images, laid out like pimod\'s cache '
              '(default: $PIMOD_CACHE, else ~/.cache/tsflash)'
+    )
+    tui_parser.add_argument(
+        '--setup',
+        action='store_true',
+        help='Show the setup screen instead of resuming the image and port saved in '
+             '.tsflash.yml of the current directory'
     )
     tui_parser.add_argument(
         '--no-stream',

@@ -374,7 +374,17 @@ def test_tui_passes_options(monkeypatch, verbose, quiet, level):
                   cache_dir="/cache", stream=True)
     assert cli.cmd_tui(args) == 0
     assert calls == [{"image_path": "a.img", "port": "1-2", "block_size": "1M",
-                      "stable_delay": 0.5, "log_level": level, "cache_dir": "/cache", "stream": True}]
+                      "stable_delay": 0.5, "log_level": level, "cache_dir": "/cache", "stream": True,
+                      "resume": True}]
+
+
+def test_tui_setup_flag_turns_resuming_off(monkeypatch):
+    calls = []
+    monkeypatch.setattr(cli, "check_devmon_and_exit", lambda: 0)
+    monkeypatch.setattr(cli, "run_tui", lambda **kwargs: calls.append(kwargs) or 0)
+    args = _flags(image_path="a.img", port=None, block_size="4M", stable_delay=3.0, setup=True)
+    assert cli.cmd_tui(args) == 0
+    assert calls[0]["resume"] is False
 
 
 def test_tui_without_image_starts_setup_in_a_terminal(monkeypatch):

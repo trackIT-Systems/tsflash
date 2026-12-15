@@ -123,8 +123,10 @@ def test_tui_quit_keys(image_file, keys, quits):
     import signal
 
     master, slave = pty.openpty()
+    # in the image's directory, where the TUI saves its .tsflash.yml
     proc = subprocess.Popen([sys.executable, "-c", DRIVER, str(image_file)],
-                            stdin=slave, stdout=slave, stderr=slave, close_fds=True)
+                            stdin=slave, stdout=slave, stderr=slave, close_fds=True,
+                            cwd=image_file.parent)
     os.close(slave)
     output = b""
 
