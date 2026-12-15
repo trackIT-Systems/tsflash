@@ -78,3 +78,10 @@ def test_unusable_url_rejected(url):
 def test_cache_dir_must_be_a_string(image_file):
     with pytest.raises(ValueError, match="cache_dir"):
         make(image_file, cache_dir=5)
+
+
+def test_stream_defaults_to_true_and_must_be_a_bool(image_file):
+    assert make(image_file).stream is True
+    assert make(image_file, stream=False).stream is False
+    with pytest.raises(ValueError, match="stream"):
+        make(image_file, stream="no")

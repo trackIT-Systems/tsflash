@@ -60,6 +60,10 @@ class ImageReadError(IOError):
     """The image could not be read or decompressed (corrupt or truncated)."""
 
 
+class StreamCancelled(Exception):
+    """Reading was cancelled while waiting for a download (see tsflash.streaming)."""
+
+
 class MappedImage:
     """Wrapper for memory-mapped image file that keeps file handle alive."""
 
@@ -110,7 +114,11 @@ def create_image_mmap(image_path: str) -> MappedImage:
 def detect_format(path: str) -> str:
     """Format of an image file from its magic bytes (RAW if none matches)."""
     with open(path, "rb") as f:
-        head = f.read(8)
+        return format_of(f.read(8))
+
+
+def format_of(head: bytes) -> str:
+    """Format of an image from its first bytes (RAW if no magic matches)."""
     for magic, fmt in _MAGIC:
         if head.startswith(magic):
             return fmt
@@ -266,8 +274,9 @@ class _RawStream:
 class _CompressedStream:
     """Sequential reader decompressing an image file; one per flash."""
 
-    def __init__(self, path: str, fmt: str, zip_member: Optional[str]):
-        self._file = open(path, "rb")
+    def __init__(self, source, fmt: str, zip_member: Optional[str]):
+        """`source` is a path, or a readable file object that the stream then owns."""
+        self._file = open(source, "rb") if isinstance(source, (str, os.PathLike)) else source
         self._zip = None
         try:
             if fmt == XZ:
@@ -304,6 +313,8 @@ class _CompressedStream:
                     break
                 parts.append(data)
                 remaining -= len(data)
+        except ImageReadError:
+            raise
         except (EOFError, lzma.LZMAError, zlib.error, zipfile.BadZipFile, OSError) as e:
             raise ImageReadError(f"Cannot decompress image: {e}") from e
         return parts[0] if len(parts) == 1 else b"".join(parts)
@@ -341,7 +352,8 @@ class Image:
     def is_compressed(self) -> bool:
         return self.format != RAW
 
-    def open_stream(self):
+    def open_stream(self, cancel_event=None):
+        """A new sequential reader; `cancel_event` only matters for images still downloading."""
         if self.format == RAW:
             return _RawStream(self._data)
         return _CompressedStream(self.path, self.format, self.zip_member)

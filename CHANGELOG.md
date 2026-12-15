@@ -7,6 +7,15 @@ and this project uses [Semantic Versioning](https://semver.org/) (see "Versionin
 
 ## [Unreleased]
 
+### Added
+
+- Image URLs are flashed while they download: devices are written as soon as the first bytes arrive, and are only marked `COMPLETED` once the whole download is verified (size and SHA-256); a failed or mismatching download marks them `FAILED`. Works for raw, `.xz`, `.gz`, `.bz2` and zip archives with the image as first member; `--no-stream` / `stream: false` downloads first, as in 0.5.0. The TUI shows the download in its footer; the daemon exits with an error if the download fails for good, so a restart resumes it
+- Downloads retry network errors up to five times, resuming where they stopped
+
+### Changed
+
+- `tsflash flash` checks the target device before downloading, and shows download and write progress together, with log messages above the bars
+
 ## [0.5.0] - 2026-12-15
 
 ### Added

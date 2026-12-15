@@ -37,30 +37,53 @@ def test_flash_refuses_system_disk(image_file, monkeypatch):
     assert cli.cmd_flash(_flash_args(image_file, "/dev/mmcblk0p2")) == 1
 
 
-def test_flash_downloads_url_first(image_file, monkeypatch):
+def test_flash_opens_url_after_checking_the_target(image_file, monkeypatch):
     monkeypatch.setattr(cli, "validate_block_device", lambda path: (True, None))
     monkeypatch.setattr(cli, "disk_for_device", lambda path: {"sda"})
     monkeypatch.setattr(cli, "get_system_disks", lambda: {"mmcblk0"})
-    fetched, flashed = [], []
-    monkeypatch.setattr(cli, "fetch_image", lambda url, cache_dir, interactive:
-                        fetched.append((url, cache_dir, interactive)) or str(image_file))
+    opened, flashed = [], []
+    image = cli.open_image(str(image_file))
+
+    def fake_open_url_image(url, cache_dir, stream, progress):
+        opened.append((url, cache_dir, stream))
+        return image
+
+    monkeypatch.setattr(cli, "open_url_image", fake_open_url_image)
     monkeypatch.setattr(cli, "flash_image", lambda image, target, *a, **k: flashed.append(image.path))
     args = _flash_args("https://example.com/image.img", "/dev/sda")
-    args.cache_dir = "/cache"
+    args.cache_dir, args.stream = "/cache", False
 
     assert cli.cmd_flash(args) == 0
-    assert fetched == [("https://example.com/image.img", "/cache", False)]
+    assert opened == [("https://example.com/image.img", "/cache", False)]
     assert flashed == [str(image_file)]
 
 
+def test_flash_checks_target_before_downloading(monkeypatch):
+    monkeypatch.setattr(cli, "validate_block_device", lambda path: (False, "Device does not exist: /dev/sdz"))
+    monkeypatch.setattr(cli, "open_url_image", lambda *a, **k: pytest.fail("must not download"))
+    assert cli.cmd_flash(_flash_args("https://example.com/image.img", "/dev/sdz")) == 1
+
+
 def test_flash_reports_failed_download(monkeypatch, caplog):
-    def fail(url, cache_dir, interactive):
+    monkeypatch.setattr(cli, "validate_block_device", lambda path: (True, None))
+    monkeypatch.setattr(cli, "disk_for_device", lambda path: {"sda"})
+    monkeypatch.setattr(cli, "get_system_disks", lambda: set())
+
+    def fail(*a, **k):
         raise IOError("HTTP 404")
 
-    monkeypatch.setattr(cli, "fetch_image", fail)
+    monkeypatch.setattr(cli, "open_url_image", fail)
     monkeypatch.setattr(cli, "flash_image", lambda *a, **k: pytest.fail("must not flash"))
     assert cli.cmd_flash(_flash_args("https://example.com/image.img", "/dev/sda")) == 1
-    assert "Could not download image: HTTP 404" in caplog.text
+    assert "HTTP 404" in caplog.text
+
+
+@pytest.mark.parametrize(("argv", "stream"), [([], True), (["--no-stream"], False)])
+def test_main_passes_stream_option(monkeypatch, dispatched, argv, stream):
+    run_main(monkeypatch, "flash", "https://x/a.img", "/dev/sda", *argv)
+    assert dispatched[1][1].stream is stream
+    run_main(monkeypatch, "tui", *argv)
+    assert dispatched[-1][1].stream is stream
 
 
 def test_flash_allows_other_disk(image_file, monkeypatch):
@@ -173,7 +196,7 @@ def test_flash_passes_options(image_file, monkeypatch):
                         calls.append((target, block_size, kwargs)))
 
     assert cli.cmd_flash(_flash_args(image_file, "/dev/sda")) == 0
-    assert calls == [("/dev/sda", "4M", {"non_interactive": True, "image_path": str(image_file)})]
+    assert calls == [("/dev/sda", "4M", {"non_interactive": True, "image_path": str(image_file), "progress": None})]
 
 
 @pytest.mark.parametrize(("error", "message"), [
@@ -348,10 +371,10 @@ def test_tui_passes_options(monkeypatch, verbose, quiet, level):
     monkeypatch.setattr(cli, "check_devmon_and_exit", lambda: 0)
     monkeypatch.setattr(cli, "run_tui", lambda **kwargs: calls.append(kwargs) or 0)
     args = _flags(verbose, quiet, image_path="a.img", port="1-2", block_size="1M", stable_delay=0.5,
-                  cache_dir="/cache")
+                  cache_dir="/cache", stream=True)
     assert cli.cmd_tui(args) == 0
     assert calls == [{"image_path": "a.img", "port": "1-2", "block_size": "1M",
-                      "stable_delay": 0.5, "log_level": level, "cache_dir": "/cache"}]
+                      "stable_delay": 0.5, "log_level": level, "cache_dir": "/cache", "stream": True}]
 
 
 def test_tui_without_image_starts_setup_in_a_terminal(monkeypatch):

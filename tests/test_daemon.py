@@ -203,25 +203,63 @@ def test_main_passes_arguments(monkeypatch, argv, config, log_level):
 URL = "https://example.com/images/image.img"
 
 
-def test_downloads_image_url_into_cache(env, monkeypatch):
+def test_opens_image_url(env, monkeypatch):
     calls = []
-    local = str(env.image_file)
-    monkeypatch.setattr(daemon, "fetch_image",
-                        lambda url, cache_dir: calls.append((url, cache_dir)) or local)
+    monkeypatch.setattr(daemon, "open_url_image",
+                        lambda url, cache_dir, stream, progress:
+                        calls.append((url, cache_dir, stream)) or FakeImage("/cache/image.img"))
     env.image_file = URL
-    assert daemon.run_daemon(env.write_config(cache_dir="/data/cache")) == 0
-    assert calls == [(URL, "/data/cache")]
-    assert env.images[0].path == env.monitor.config.image_path == local
+    assert daemon.run_daemon(env.write_config(cache_dir="/data/cache", stream="false")) == 0
+    assert calls == [(URL, "/data/cache", False)]
+    assert env.monitor.image.path == "/cache/image.img"
 
 
 def test_failed_download_exits(env, monkeypatch, caplog):
     from tsflash.download import DownloadError
 
-    def fail(url, cache_dir):
+    def fail(*a, **k):
         raise DownloadError("HTTP 404")
 
-    monkeypatch.setattr(daemon, "fetch_image", fail)
+    monkeypatch.setattr(daemon, "open_url_image", fail)
     env.image_file = URL
     assert daemon.run_daemon(env.write_config()) == 1
     assert FakeMonitor.instances == [] and env.images == []
-    assert "Could not download image: HTTP 404" in caplog.text
+    assert "Could not open image: HTTP 404" in caplog.text
+
+
+def test_download_failure_while_streaming_stops_the_daemon(env, monkeypatch, tmp_path, caplog):
+    import threading
+
+    from tsflash.download import DownloadError
+    from tsflash.streaming import StreamingImage
+
+    class FakeDownload:
+        path = str(tmp_path / "image.img")
+        size = 10
+        done = False
+        error = None
+        condition = threading.Condition()
+
+        def cancel(self):
+            pass
+
+    download = FakeDownload()
+    monkeypatch.setattr(daemon, "open_url_image", lambda *a, **k: StreamingImage(download, "raw", 10))
+
+    def run(self):
+        self.calls.append("run")
+        with download.condition:
+            download.error = DownloadError("connection reset")
+            download.condition.notify_all()
+        assert self.stopped.wait(5)
+
+    def stop(self):
+        self.calls.append("stop")
+        self.stopped.set()
+
+    monkeypatch.setattr(FakeMonitor, "run", run)
+    monkeypatch.setattr(FakeMonitor, "stop", stop)
+    monkeypatch.setattr(FakeMonitor, "stopped", threading.Event(), raising=False)
+    env.image_file = URL
+    assert daemon.run_daemon(env.write_config()) == 1
+    assert "Download failed, stopping: connection reset" in caplog.text

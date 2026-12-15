@@ -11,6 +11,10 @@ image_path: /data/tsupdate/tsOS-base-arm64-2025.12.6.img
 # (<cache_dir>/<host>/<URL path>). Default: $PIMOD_CACHE, else ~/.cache/tsflash
 # cache_dir: /data/tsflash/cache
 
+# Flash an image URL while it downloads (default: true). A device is only
+# COMPLETED once the whole download is verified. false downloads it first.
+# stream: true
+
 # USB port to monitor (optional - auto-detects first hub if not specified)
 # Examples: "1-2", "1-2.3"
 # port: 1-2

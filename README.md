@@ -62,21 +62,23 @@ All commands that write to devices need root (see [Running as root](#running-as-
 
 `IMAGE` is a raw `.img` or `.iso`, or a compressed one: `.img.xz`, `.img.gz`, `.img.bz2` (also `.iso.*`), or a `.zip` that contains exactly one `.img` or `.iso`. The file content must match its name. Compressed images are decompressed while writing, nothing is unpacked to disk.
 
-`IMAGE` can also be an `https://` URL, e.g. a release asset (`https://github.com/trackIT-Systems/tsOS-base/releases/download/<tag>/<file>.zip`). It is downloaded once into a cache and then flashed like a local file; a file already in the cache is used without network access.
+`IMAGE` can also be an `https://` URL, e.g. a release asset (`https://github.com/trackIT-Systems/tsOS-base/releases/download/<tag>/<file>.zip`). It is downloaded once into a cache; a file already in the cache is used without network access, like a local file.
+
+An image that is not cached yet is flashed **while it downloads**: devices are written as soon as the first bytes arrive, so flashing takes about as long as the download or the writing, whichever is slower, not both. Every device reads the same download, and a device connected later continues from the cache. A device is only reported `COMPLETED` once the whole download has been verified (size and SHA-256, see below); if the download fails or does not match, every device written from it is `FAILED`, like after an aborted flash. Network errors are retried up to five times, resuming the download, while the devices wait. `--no-stream` (daemon: `stream: false`) downloads the image completely before flashing instead. Streaming works for raw images, `.xz`, `.gz`, `.bz2`, and zip archives whose image is their first member (as in tsOS releases); other zip archives are downloaded first.
 
 - **Cache location:** `--cache-dir` (daemon: `cache_dir`), else `PIMOD_CACHE`, else `~/.cache/tsflash`. Under `sudo`, `~` is the invoking user's home, and downloaded files belong to that user.
 - **Layout:** like pimod's download cache, `<cache>/<host>/<URL path>`. With the cache set to pimod's (`~/.cache/pimod`, mounted as `PIMOD_CACHE` by the tsOS repositories' docker-compose files), images a local tsOS build has downloaded are reused, and images downloaded for flashing serve later builds.
 - **Verification:** GitHub release assets are checked against the size and SHA-256 that GitHub publishes for them, other URLs against their `Content-Length`; a server that gives neither is refused. A download is written to a hidden `.<name>.part` file and only gets its name once it is complete and verified, so an interrupted or corrupt download is never flashed. Interrupted downloads of GitHub release assets are resumed on the next run.
 - **Private repositories:** set `GH_TOKEN` (or `GITHUB_TOKEN`), or log in with `gh auth login`. The token is only sent to GitHub's API, never stored or logged. Under `sudo`, pass it through, e.g. `sudo GH_TOKEN="$(gh auth token)" "$(command -v tsflash)" tui URL`. A token also avoids GitHub's API limit for anonymous requests; without one, a download that cannot look up its asset is only checked against its size.
 
-The TUI downloads the image (with a progress bar) before it starts monitoring; the daemon downloads it at startup.
+The TUI shows the download in its footer; the daemon logs its progress, and exits with an error if the download fails for good, so that a restart (e.g. by systemd) resumes it.
 
 When several devices are flashed at once, each decompresses the image on its own; the compressed file is small enough to stay in the page cache, so it is read from disk only once. Decompression takes one CPU core per running flash, and xz is the slowest format (roughly 40–60 MB/s per core on a Raspberry Pi 4); Each running flash uses three buffers of `--block-size` (12 MiB by default), plus for xz its dictionary size (8 MiB for the default preset, 64 MiB for `xz -9`). tsflash logs a warning if this could exceed half the memory. On Linux, devices are written with `O_DIRECT`, so written data does not pile up in the page cache. Progress shows a percentage for every format; the total size is shown for raw, `.xz` and `.zip` images, and a corrupt or truncated archive marks the device as `FAILED`.
 
 ### TUI
 
 ```bash
-sudo tsflash tui [IMAGE] [--port 1-2] [--block-size 4M] [--stable-delay 3] [--cache-dir DIR]
+sudo tsflash tui [IMAGE] [--port 1-2] [--block-size 4M] [--stable-delay 3] [--cache-dir DIR] [--no-stream]
 ```
 
 Without `IMAGE`, the TUI starts with a setup screen listing the images in the current directory (newest first), followed by those in the download cache, and the USB port tree. The newest image and the default hub are preselected. ↑/↓ change the selection, Enter confirms the image and then the hub, which starts monitoring; Esc goes back to the image and `q` quits. The lists update while the screen is shown, so a hub plugged in later appears and is selected. While monitoring, `s` returns to the setup screen with the current choices preselected.
@@ -106,6 +108,7 @@ Same behaviour as the TUI, without a user interface. Settings are read from `/bo
 |-----|---------|-------------|
 | `image_path` | required | Image to flash (`.img`, `.iso`, or compressed: `.img.xz`, `.img.gz`, `.img.bz2`, `.zip`), or an `https://` URL to download it from; see [Images](#images) |
 | `cache_dir` | `PIMOD_CACHE`, else `~/.cache/tsflash` | Directory for downloaded images |
+| `stream` | `true` | Flash an image URL while it downloads; `false` downloads it completely first |
 | `port` | default hub | USB hub port to monitor, e.g. `1-2` |
 | `block_size` | `4M` | Write block size, e.g. `1M`, `512K` |
 | `stable_delay` | `3` | Seconds to wait after a device appears |
@@ -116,9 +119,9 @@ Same behaviour as the TUI, without a user interface. Settings are read from `/bo
 ### Other commands
 
 ```bash
-sudo tsflash flash IMAGE DEVICE [--block-size 4M] [--cache-dir DIR] [--non-interactive]   # flash one device
-tsflash usb [--all | --port 1-2] [--json]                                                 # list hub ports and devices
-sudo tsflash rpiboot [-p 1-2.3]                                                           # boot a Pi into mass storage mode
+sudo tsflash flash IMAGE DEVICE [--block-size 4M] [--cache-dir DIR] [--no-stream] [--non-interactive]   # flash one device
+tsflash usb [--all | --port 1-2] [--json]                                                               # list hub ports and devices
+sudo tsflash rpiboot [-p 1-2.3]                                                                         # boot a Pi into mass storage mode
 ```
 
 The default hub is the first hub that has no other hubs below it, which skips hubs built into computers and docks. `tsflash usb` shows the port tree of the default hub, or of all ports (`--all`) or one port (`--port`). For each device it lists block devices with their size and notes how tsflash will treat it: no medium, system disk, several block devices, or Raspberry Pi in USB boot mode.

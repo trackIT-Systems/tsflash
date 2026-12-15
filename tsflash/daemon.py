@@ -3,15 +3,16 @@
 import logging
 import signal
 import sys
+import threading
 from typing import Optional
 
 from .config import load_config
-from .download import fetch_image, is_url
+from .download import LogProgress, is_url
 from .flash import parse_block_size
 from .image import log_image, open_image
 from .monitor import DEFAULT_MAX_WORKERS, PortMonitor, find_monitor_port
+from .streaming import StreamingImage, open_url_image
 from .usb import enumerate_all_usb_ports
-from .validators import validate_image_file
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +40,25 @@ def setup_logging(log_level: str) -> None:
         format='%(asctime)s [%(levelname)s] %(name)s: %(message)s',
         datefmt='%Y-%m-%d %H:%M:%S'
     )
+
+
+def _watch_download(image: StreamingImage, monitor: PortMonitor, failed: threading.Event) -> None:
+    """
+    Stop the daemon if the download being flashed fails: every further device
+    would fail too. Restarted (e.g. by systemd), it resumes the download.
+    """
+    download = image.download
+
+    def watch():
+        with download.condition:
+            download.condition.wait_for(lambda: download.done or download.error is not None)
+            error = download.error
+        if error is not None:
+            logger.error(f"Download failed, stopping: {error}")
+            failed.set()
+            monitor.stop()
+
+    threading.Thread(target=watch, name="download-watch", daemon=True).start()
 
 
 def run_daemon(config_path: Optional[str] = None, log_level: Optional[str] = None) -> int:
@@ -70,21 +90,14 @@ def run_daemon(config_path: Optional[str] = None, log_level: Optional[str] = Non
         logger.info(f"Block size: {config.block_size}")
         logger.info(f"Stable delay: {config.stable_delay}s")
         
-        # A URL is downloaded into the cache first (or taken from it)
-        if is_url(config.image_path):
-            try:
-                config.image_path = fetch_image(config.image_path, config.cache_dir)
-            except (IOError, ValueError) as e:
-                logger.error(f"Could not download image: {e}")
-                return 1
-            is_valid, error = validate_image_file(config.image_path)
-            if not is_valid:
-                logger.error(error)
-                return 1
-
-        # Raw images are memory-mapped once; compressed ones are decompressed per device
+        # Raw images are memory-mapped once; compressed ones are decompressed per device.
+        # A URL is taken from the cache, or flashed while it downloads (or downloaded first).
         try:
-            image = open_image(config.image_path)
+            if is_url(config.image_path):
+                image = open_url_image(config.image_path, config.cache_dir, stream=config.stream,
+                                       progress=LogProgress())
+            else:
+                image = open_image(config.image_path)
         except (IOError, ValueError) as e:
             logger.error(f"Could not open image: {e}")
             return 1
@@ -114,6 +127,10 @@ def run_daemon(config_path: Optional[str] = None, log_level: Optional[str] = Non
             signal.signal(signal.SIGTERM, _signal_handler)
             signal.signal(signal.SIGINT, _signal_handler)
             
+            download_failed = threading.Event()
+            if isinstance(image, StreamingImage):
+                _watch_download(image, monitor, download_failed)
+
             try:
                 monitor.run()
             finally:
@@ -122,7 +139,7 @@ def run_daemon(config_path: Optional[str] = None, log_level: Optional[str] = Non
             image.close()
         
         logger.info("tsflashd shutting down")
-        return 0
+        return 1 if download_failed.is_set() else 0
         
     except KeyboardInterrupt:
         logger.info("Interrupted by user")

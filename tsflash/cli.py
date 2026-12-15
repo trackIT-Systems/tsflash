@@ -5,13 +5,16 @@ import logging
 import platform
 import subprocess
 import sys
+import time
+from contextlib import contextmanager, nullcontext
 
 from . import __version__
 from .daemon import run_daemon
-from .download import fetch_image
-from .flash import flash_image
+from .download import LogProgress, is_url
+from .flash import flash_image, shared_progress_columns
 from .image import open_image
 from .rpiboot import run_rpiboot
+from .streaming import open_url_image
 from .tui import run_tui
 from .usb import (
     block_device_size,
@@ -106,26 +109,55 @@ def check_devmon_and_exit():
     return 0
 
 
+@contextmanager
+def _logging_through(console):
+    """Print log records through a rich console, so they appear above its progress bars."""
+    class ConsoleHandler(logging.Handler):
+        def emit(self, record):
+            console.print(self.format(record), markup=False, highlight=False, soft_wrap=True)
+
+    root = logging.getLogger()
+    saved = root.handlers[:]
+    handler = ConsoleHandler(level=saved[0].level if saved else logging.NOTSET)
+    handler.setFormatter(saved[0].formatter if saved else logging.Formatter('%(levelname)s: %(message)s'))
+    root.handlers[:] = [handler]
+    try:
+        yield
+    finally:
+        root.handlers[:] = saved
+
+
+def _download_bar(bar, name: str):
+    """A download progress callback updating a task of a shared progress bar."""
+    from .usb_view import _format_size
+    started = time.monotonic()
+    task = bar.add_task(f"download {name}", total=100.0, detail="")
+    first = []
+
+    def update(done, total):
+        if not first:
+            first.append(done)                      # resumed downloads start above 0
+        speed = (done - first[0]) / max(time.monotonic() - started, 1e-6)
+        total_str = f" / {_format_size(total)}" if total else ""
+        bar.update(task, completed=done / total * 100 if total else 0,
+                   detail=f"{_format_size(done)}{total_str} @ {_format_size(speed)}/s")
+
+    return update
+
+
 def cmd_flash(args):
     """Handle the flash command."""
     logger = logging.getLogger(__name__)
-    
-    # A URL is downloaded into the cache first (or taken from it)
-    try:
-        args.image_path = fetch_image(args.image_path, getattr(args, 'cache_dir', None),
-                                      interactive=not args.non_interactive and sys.stderr.isatty())
-    except (IOError, ValueError) as e:
-        logger.error(f"Could not download image: {e}")
-        return 1
+    url = is_url(args.image_path)
 
-    # Validate image file
-    logger.debug(f"Validating image file: {args.image_path}")
-    is_valid, error_msg = validate_image_file(args.image_path)
-    if not is_valid:
-        logger.error(error_msg)
-        return 1
+    if not url:
+        logger.debug(f"Validating image file: {args.image_path}")
+        is_valid, error_msg = validate_image_file(args.image_path)
+        if not is_valid:
+            logger.error(error_msg)
+            return 1
     
-    # Validate block device
+    # Validate block device (before anything is downloaded)
     logger.debug(f"Validating block device: {args.target}")
     is_valid, error_msg = validate_block_device(args.target)
     if not is_valid:
@@ -139,15 +171,30 @@ def cmd_flash(args):
                      f"({', '.join(sorted(system_disks))}) holding / or /boot")
         return 1
     
-    # Flash the image
+    # Interactive: one progress display for the download and the write
+    bar = None
+    if not args.non_interactive and sys.stderr.isatty():
+        from rich.console import Console
+        from rich.progress import Progress
+        bar = Progress(*shared_progress_columns(), console=Console(stderr=True))
+
     image = None
     try:
-        # Raw images are memory-mapped, compressed ones decompressed while writing
-        logger.debug(f"Opening image: {args.image_path}")
-        image = open_image(args.image_path)
-        
-        flash_image(image, args.target, args.block_size,
-                   non_interactive=args.non_interactive, image_path=args.image_path)
+        with bar if bar is not None else nullcontext(), \
+                _logging_through(bar.console) if bar is not None else nullcontext():
+            if url:
+                # Taken from the cache, or flashed while it downloads (or downloaded first)
+                progress = (_download_bar(bar, args.image_path.rsplit("/", 1)[-1]) if bar is not None
+                            else LogProgress())
+                image = open_url_image(args.image_path, getattr(args, 'cache_dir', None),
+                                       stream=getattr(args, 'stream', True), progress=progress)
+            else:
+                # Raw images are memory-mapped, compressed ones decompressed while writing
+                logger.debug(f"Opening image: {args.image_path}")
+                image = open_image(args.image_path)
+
+            flash_image(image, args.target, args.block_size,
+                        non_interactive=bar is None, image_path=args.image_path, progress=bar)
         logger.info("Flash operation completed successfully")
         return 0
     except ValueError as e:
@@ -258,6 +305,7 @@ def cmd_tui(args):
         stable_delay=args.stable_delay,
         log_level=log_level,
         cache_dir=getattr(args, 'cache_dir', None),
+        stream=getattr(args, 'stream', True),
     )
 
 
@@ -313,6 +361,12 @@ def main():
         metavar='DIR',
         help='Directory for downloaded images, laid out like pimod\'s cache '
              '(default: $PIMOD_CACHE, else ~/.cache/tsflash)'
+    )
+    flash_parser.add_argument(
+        '--no-stream',
+        dest='stream',
+        action='store_false',
+        help='Download a URL image completely before flashing (default: flash while it downloads)'
     )
     flash_parser.add_argument(
         '--non-interactive',
@@ -396,6 +450,12 @@ def main():
         metavar='DIR',
         help='Directory for downloaded images, laid out like pimod\'s cache '
              '(default: $PIMOD_CACHE, else ~/.cache/tsflash)'
+    )
+    tui_parser.add_argument(
+        '--no-stream',
+        dest='stream',
+        action='store_false',
+        help='Download a URL image completely before flashing (default: flash while it downloads)'
     )
     
     # Parse arguments

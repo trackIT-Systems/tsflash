@@ -25,7 +25,14 @@ from rich.progress import (
     TransferSpeedColumn,
 )
 
-from .image import PIPELINE_BUFFERS, Image, ImageReadError, MappedImage, create_image_mmap  # noqa: F401
+from .image import (  # noqa: F401
+    PIPELINE_BUFFERS,
+    Image,
+    ImageReadError,
+    MappedImage,
+    StreamCancelled,
+    create_image_mmap,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -341,14 +348,23 @@ class _Prefetcher:
     def close(self):
         """Stop the reader thread and free the buffers (the stream is closed by the caller)."""
         self._stop.set()
+        interrupt = getattr(self._stream, "interrupt", None)
+        if interrupt is not None:
+            interrupt()   # a stream waiting for a download wakes up
         self._thread.join()
         for buf in self._buffers:
             buf.close()
 
 
+def shared_progress_columns():
+    """Columns of a rich Progress that flash_image(progress=...) can add its bar to."""
+    return (TextColumn("{task.description}"), BarColumn(), TaskProgressColumn(),
+            TextColumn("{task.fields[detail]}"), TimeRemainingColumn())
+
+
 def flash_image(image_source, target_device: str, block_size: str = '4M',
                 non_interactive: bool = False, image_path: str = None, progress_callback=None,
-                cancel_event=None):
+                cancel_event=None, progress=None):
     """
     Flash an image to a block device using pure Python.
     
@@ -368,6 +384,8 @@ def flash_image(image_source, target_device: str, block_size: str = '4M',
                            is then estimated from the compressed bytes read
         cancel_event: Optional threading.Event; when set, flashing stops before the next
                       chunk and FlashAborted is raised (the device is left incomplete)
+        progress: Optional running rich Progress to add the write bar to (interactive
+                  mode), e.g. next to a download bar; by default flash_image shows its own
         
     Raises:
         IOError: If there's an I/O error during flashing
@@ -406,6 +424,7 @@ def flash_image(image_source, target_device: str, block_size: str = '4M',
     device_file = None
     stream = None
     prefetcher = None
+    shared_progress = progress
     
     try:
         device_file, direct_io = _open_device(write_path)
@@ -437,7 +456,7 @@ def flash_image(image_source, target_device: str, block_size: str = '4M',
                 return min(position / image.compressed_size * 100, 99.9)
             return 0.0
         
-        stream = image.open_stream()
+        stream = image.open_stream(cancel_event=cancel_event)
         prefetcher = _Prefetcher(stream, chunk_size, percent_of)
         bytes_written = 0
         log_interval = 5.0  # Log progress every 5 seconds in non-interactive mode
@@ -450,6 +469,10 @@ def flash_image(image_source, target_device: str, block_size: str = '4M',
                 logger.info(f"Writing image of unknown size to {target_device}")
             last_log_time = time.time()  # Initialize for first progress log
             progress = None
+        elif shared_progress is not None:
+            # A bar in percent with a "detail" field (see SHARED_PROGRESS_COLUMNS)
+            progress = shared_progress
+            progress_task = progress.add_task(target_device, total=100.0, detail="")
         elif file_size is not None:
             # Interactive mode: progress bar on stderr
             progress = Progress(
@@ -482,7 +505,12 @@ def flash_image(image_source, target_device: str, block_size: str = '4M',
                         f"Flashing {target_device} aborted after {bytes_written} bytes"
                     )
                 
-                item = prefetcher.get()
+                try:
+                    item = prefetcher.get()
+                except StreamCancelled:
+                    raise FlashAborted(
+                        f"Flashing {target_device} aborted after {bytes_written} bytes"
+                    ) from None
                 if item is None:
                     break
                 buf, data_len, percent = item
@@ -528,7 +556,13 @@ def flash_image(image_source, target_device: str, block_size: str = '4M',
                         logger.debug(f"Error in progress callback: {e}")
                 
                 if progress is not None:
-                    if file_size is not None:
+                    if progress is shared_progress:
+                        speed = bytes_written / max(time.monotonic() - start_time, 1e-6)
+                        total_str = f" / {_format_size(file_size)}" if file_size is not None else ""
+                        progress.update(progress_task, completed=percent,
+                                        detail=f"{_format_size(bytes_written)}{total_str} @ "
+                                               f"{_format_size(speed)}/s")
+                    elif file_size is not None:
                         progress.update(progress_task, completed=bytes_written)
                     else:
                         speed = bytes_written / max(time.monotonic() - start_time, 1e-6)
@@ -556,10 +590,12 @@ def flash_image(image_source, target_device: str, block_size: str = '4M',
                         progress_callback(bytes_written, None, 100.0)
                     except Exception as e:
                         logger.debug(f"Error in progress callback: {e}")
-                if progress is not None:
+                if progress is not None and progress is not shared_progress:
                     progress.update(progress_task, completed=100.0)
+            if progress is not None and progress is shared_progress:
+                progress.update(progress_task, completed=100.0)
         finally:
-            if progress is not None:
+            if progress is not None and progress is not shared_progress:
                 progress.stop()
         
         if is_macos_whole_disk(target_device):

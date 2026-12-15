@@ -13,7 +13,6 @@ from tsflash.download import (
     cache_path,
     check_url,
     fetch,
-    fetch_image,
     is_url,
     part_path,
     resolve_cache_dir,
@@ -94,6 +93,11 @@ def no_token(monkeypatch):
     monkeypatch.delenv("GH_TOKEN", raising=False)
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
     monkeypatch.setattr(download.shutil, "which", lambda name: None)
+
+
+@pytest.fixture(autouse=True)
+def no_retries(monkeypatch):
+    monkeypatch.setattr(download, "RETRY_PAUSES", ())
 
 
 @pytest.fixture
@@ -197,10 +201,19 @@ def test_digest_mismatch_removes_everything(server, tmp_path):
     assert not os.path.exists(path) and not os.path.exists(part_path(path))
 
 
-def test_size_mismatch_removes_everything(server, tmp_path):
+def test_short_download_is_never_cached(server, tmp_path):
+    # Ending early counts as a dropped connection: retried, and never given the final name
     server.digest = None
     server.size = len(DATA) + 1
-    with pytest.raises(DownloadError, match="incomplete"):
+    with pytest.raises(DownloadError, match="ended after"):
+        fetch(RELEASE_URL, str(tmp_path))
+    assert not os.path.exists(cache_path(RELEASE_URL, str(tmp_path)))
+
+
+def test_too_long_download_removes_everything(server, tmp_path):
+    server.digest = None
+    server.size = len(DATA) - 1
+    with pytest.raises(DownloadError, match="too long"):
         fetch(RELEASE_URL, str(tmp_path))
     path = cache_path(RELEASE_URL, str(tmp_path))
     assert not os.path.exists(path) and not os.path.exists(part_path(path))
@@ -338,14 +351,84 @@ def test_token_from_gh(monkeypatch):
 
 # Helpers
 
-def test_fetch_image_passes_local_paths_through(monkeypatch):
-    monkeypatch.setattr(download, "fetch", lambda *a, **k: pytest.fail("no download"))
-    assert fetch_image("/data/a.img", None) == "/data/a.img"
-
-
 def test_log_progress_every_ten_percent(caplog):
     caplog.set_level("INFO")
     progress = download.LogProgress()
     for done in range(0, 101):
         progress(done, 100)
     assert len([r for r in caplog.records if "Download" in r.message]) == 11
+
+
+# Retries and background downloads
+
+def test_network_errors_are_retried_with_resume(server, tmp_path, monkeypatch):
+    monkeypatch.setattr(download, "RETRY_PAUSES", (0, 0, 0))
+    failures = [1024 * 1024, 2 * 1024 * 1024]
+
+    real = server.__call__
+
+    def flaky(request, timeout=None):
+        response = real(request, timeout)
+        if request.full_url != API_URL and failures:
+            response._fail_after = failures.pop(0) - (len(DATA) - len(response._data.getvalue()))
+        return response
+
+    monkeypatch.setattr(download, "_open", flaky)
+    path = fetch(RELEASE_URL, str(tmp_path))
+    assert open(path, "rb").read() == DATA
+    assert [r.get_header("Range") for r in server.downloads()] == [
+        None, f"bytes={1024 * 1024}-", f"bytes={2 * 1024 * 1024}-"]
+
+
+def test_http_errors_other_than_server_errors_are_not_retried(monkeypatch, tmp_path):
+    monkeypatch.setattr(download, "RETRY_PAUSES", (0, 0))
+    calls = []
+
+    def opener(request, timeout=None):
+        calls.append(request.full_url)
+        raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, None)
+
+    monkeypatch.setattr(download, "_open", opener)
+    with pytest.raises(DownloadError, match="HTTP 404"):
+        fetch(URL, str(tmp_path))
+    assert calls == [URL]
+
+
+def test_exhausted_retries_keep_the_partial_file(server, tmp_path, monkeypatch):
+    monkeypatch.setattr(download, "RETRY_PAUSES", (0,))
+    real = server.__call__
+
+    def always_breaking(request, timeout=None):
+        response = real(request, timeout)
+        if request.full_url != API_URL:
+            response._fail_after = 1000
+        return response
+
+    monkeypatch.setattr(download, "_open", always_breaking)
+    with pytest.raises(DownloadError, match="connection reset"):
+        fetch(RELEASE_URL, str(tmp_path))
+    path = cache_path(RELEASE_URL, str(tmp_path))
+    assert not os.path.exists(path) and os.path.getsize(part_path(path)) == 2000
+
+
+def test_background_download_state(server, tmp_path):
+    d = download.Download(RELEASE_URL, str(tmp_path)).start()
+    assert d.wait() == d.path
+    assert d.done and d.error is None and d.available == d.size == len(DATA)
+    assert open(d.path, "rb").read() == DATA
+
+
+def test_background_download_error_is_stored(server, tmp_path):
+    server.digest = "sha256:" + "0" * 64
+    d = download.Download(RELEASE_URL, str(tmp_path)).start()
+    with pytest.raises(DownloadError, match="SHA-256"):
+        d.wait()
+    assert not d.done and isinstance(d.error, DownloadError)
+
+
+def test_cancelled_download_keeps_partial_file(server, tmp_path):
+    d = download.Download(RELEASE_URL, str(tmp_path), progress=lambda done, total: done and d.cancel())
+    d.prepare()
+    with pytest.raises(download.DownloadCancelled):
+        d.run()
+    assert os.path.getsize(d.part) > 0 and not os.path.exists(d.path)

@@ -50,6 +50,11 @@ class DaemonConfig:
         self.cache_dir = config_dict.get('cache_dir')
         if self.cache_dir is not None and not isinstance(self.cache_dir, str):
             raise ValueError("cache_dir must be a string")
+
+        # Optional: stream (default: true) - flash a URL image while it downloads
+        self.stream = config_dict.get('stream', True)
+        if not isinstance(self.stream, bool):
+            raise ValueError("stream must be true or false")
         
         # Optional: port (USB port to monitor)
         self.port = config_dict.get('port')

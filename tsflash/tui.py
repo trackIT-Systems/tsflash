@@ -21,7 +21,7 @@ from rich.table import Table, box
 from rich.text import Text
 
 from .config import DaemonConfig
-from .download import fetch_image, is_url, resolve_cache_dir
+from .download import download_progress, is_url, resolve_cache_dir
 from .flash import parse_block_size
 from .image import log_image, open_image
 from .keys import KeyReader
@@ -38,8 +38,10 @@ from .monitor import (
     PortMonitor,
     find_monitor_port,
 )
+from .streaming import StreamingImage, open_url_image
 from .tui_setup import SetupScreen, find_cached_images, find_images
 from .usb import block_device_size, enumerate_all_usb_ports, filter_ports_by_limit
+from .usb_view import _format_size
 from .validators import get_system_disks
 
 logger = logging.getLogger(__name__)
@@ -255,14 +257,33 @@ def _create_log_panel(log_lines) -> Panel:
     return Panel(content, title="Logs", border_style="green")
 
 
-def _create_footer(quit_prompt: bool, active_flashes: int, setup_prompt: bool = False) -> Text:
-    """Key hints, or the quit / back-to-setup confirmation prompt."""
+def _download_status(image) -> Optional[Text]:
+    """State of the download an image is flashed from while it downloads, or None."""
+    if not isinstance(image, StreamingImage):
+        return None
+    d = image.download
+    with d.condition:
+        done, error, available, size = d.done, d.error, d.available, d.size
+    if error is not None:
+        return Text(f" Download failed: {error} ", style="bold white on red")
+    if done:
+        return Text(" Download verified ", style="green")
+    percent = f"{available / size * 100:.0f}% " if size else ""
+    return Text(f" Downloading {percent}({_format_size(available)}"
+                f"{' / ' + _format_size(size) if size else ''} @ {_format_size(d.speed)}/s) ",
+                style="cyan")
+
+
+def _create_footer(quit_prompt: bool, active_flashes: int, setup_prompt: bool = False,
+                   status: Optional[Text] = None) -> Text:
+    """Key hints (after the download status, if any), or the quit / back-to-setup confirmation prompt."""
     if setup_prompt:
         return Text(f" Press s again to return to setup - {active_flashes} flash operation(s) "
                     f"in progress will be ABORTED, any other key to cancel ",
                     style="bold white on red")
     if not quit_prompt:
-        return Text(" s: setup   q / Ctrl-C: quit", style="dim")
+        hints = Text(" s: setup   q / Ctrl-C: quit", style="dim")
+        return Text.assemble(status, hints) if status is not None else hints
     msg = " Press Ctrl-C (or q) again to quit"
     if active_flashes:
         msg += f" - {active_flashes} flash operation(s) in progress will be ABORTED"
@@ -272,7 +293,8 @@ def _create_footer(quit_prompt: bool, active_flashes: int, setup_prompt: bool = 
 
 def _create_layout(config: DaemonConfig, monitor_port: Optional[str], ports_data: Dict,
                    port_states: Dict[str, dict], log_lines, console_width: int,
-                   quit_prompt: bool, active_flashes: int, setup_prompt: bool = False) -> Layout:
+                   quit_prompt: bool, active_flashes: int, setup_prompt: bool = False,
+                   status: Optional[Text] = None) -> Layout:
     """Create the main TUI layout."""
     layout = Layout()
 
@@ -293,7 +315,7 @@ def _create_layout(config: DaemonConfig, monitor_port: Optional[str], ports_data
     )
     layout["ports"].update(_create_ports_table(port_states, ports_data, monitor_port, config))
     layout["logs"].update(_create_log_panel(log_lines))
-    layout["footer"].update(_create_footer(quit_prompt, active_flashes, setup_prompt))
+    layout["footer"].update(_create_footer(quit_prompt, active_flashes, setup_prompt, status))
     return layout
 
 
@@ -477,7 +499,8 @@ def _run_live(session: TerminalSession, monitor: PortMonitor, monitor_thread: th
         session.show(_create_layout(
             config, monitor.monitor_port, ports_data or initial_ports_data,
             port_states, log_handler.lines(), session.console.width,
-            quit_ctl.prompt_active(), active, setup_ctl.prompt_active() and active > 0))
+            quit_ctl.prompt_active(), active, setup_ctl.prompt_active() and active > 0,
+            _download_status(monitor.image)))
 
         if not monitor_thread.is_alive():
             break
@@ -502,6 +525,7 @@ def run_tui(
     log_level: str = "INFO",
     directory: Optional[str] = None,
     cache_dir: Optional[str] = None,
+    stream: bool = True,
 ) -> int:
     """
     Run the text-based UI for monitoring tsflash operations.
@@ -516,6 +540,8 @@ def run_tui(
         directory: Directory listed on the setup screen (default: current directory)
         cache_dir: Download cache for image URLs, also listed on the setup screen
             (default: $PIMOD_CACHE, else ~/.cache/tsflash)
+        stream: Flash an image URL while it downloads (default), instead of
+            downloading it completely first
 
     Returns:
         Exit code (0 for success, non-zero for error)
@@ -528,6 +554,7 @@ def run_tui(
             'stable_delay': stable_delay,
             'log_level': log_level,
             'cache_dir': cache_dir,
+            'stream': stream,
         })
 
     image = None
@@ -535,21 +562,22 @@ def run_tui(
         parse_block_size(block_size)  # fail before the setup screen
         log_handler = _setup_logging(log_level)
 
-        if image_path is not None and is_url(image_path):
-            # Download before the monitor starts, with a progress bar
-            try:
-                image_path = fetch_image(image_path, cache_dir, interactive=sys.stdout.isatty())
-            except (IOError, ValueError) as e:
-                _report_error(f"Could not download image: {e}")
-                return 1
-
         if image_path is not None:
             config = make_config(image_path, port)
             try:
-                image = open_image(config.image_path)
+                if not is_url(image_path):
+                    image = open_image(config.image_path)
+                elif stream:
+                    # Flashed while it downloads; the footer shows the download
+                    image = open_url_image(image_path, cache_dir, stream=True)
+                else:
+                    # Downloaded completely before the monitor starts, with a progress bar
+                    with download_progress(sys.stdout.isatty(), image_path.rsplit("/", 1)[-1]) as progress:
+                        image = open_url_image(image_path, cache_dir, stream=False, progress=progress)
             except (IOError, ValueError) as e:
                 _report_error(f"Could not open image: {e}")
                 return 1
+            config.image_path = image.path or config.image_path   # the cached file for a URL
 
             log_image(image, DEFAULT_MAX_WORKERS, parse_block_size(config.block_size))
             ports_data = enumerate_all_usb_ports()
@@ -589,8 +617,10 @@ def run_tui(
                     image = None
                 if action != "setup":
                     break
-                # Back to setup, with the current choices preselected
-                image_path, port = config.image_path, monitor_port
+                # Back to setup, with the current choices preselected (an unfinished
+                # download is cancelled with its image and resumes when started again)
+                image_path = config.image_path if os.path.isfile(config.image_path) else None
+                port = monitor_port
 
         # Tell the user which devices were left incomplete
         for port_str, devices in aborted:

@@ -22,10 +22,11 @@ import os
 import re
 import shutil
 import subprocess
+import threading
+import time
 import urllib.error
 import urllib.request
 from contextlib import contextmanager
-from pathlib import Path
 from typing import Callable, Optional
 from urllib.parse import unquote, urlsplit
 
@@ -39,6 +40,8 @@ DEFAULT_CACHE_DIR = "~/.cache/tsflash"
 CHUNK_SIZE = 1024 * 1024
 TIMEOUT = 60
 PART_SUFFIX = ".part"
+# Seconds to wait before each retry after a network error
+RETRY_PAUSES = (2, 5, 10, 20, 30)
 
 _GITHUB_RELEASE = re.compile(r"^/([^/]+)/([^/]+)/releases/download/([^/]+)/([^/]+)$")
 
@@ -49,8 +52,16 @@ class DownloadError(IOError):
     """The image could not be downloaded or verified."""
 
 
+class DownloadCancelled(DownloadError):
+    """The download was cancelled (e.g. on shutdown); its .part file stays for a resume."""
+
+
 class _VerifyError(DownloadError):
     """The downloaded data is wrong; its .part file must not be resumed."""
+
+
+class _RetryableError(DownloadError):
+    """A network error after which the download can be retried (and resumed)."""
 
 
 def is_url(value: str) -> bool:
@@ -141,10 +152,12 @@ def _http_error(url: str, e: Exception) -> DownloadError:
         if e.code in (401, 403, 404) and "github" in (urlsplit(url).hostname or ""):
             hint = (" (private repositories and higher GitHub API limits need GH_TOKEN "
                     "or a login with `gh auth login`)")
-        return DownloadError(f"Download of {url} failed: HTTP {e.code} {e.reason}{hint}")
+        # Server errors and rate limits may pass, a missing file or access does not
+        error = _RetryableError if e.code >= 500 or e.code == 429 else DownloadError
+        return error(f"Download of {url} failed: HTTP {e.code} {e.reason}{hint}")
     if isinstance(e, urllib.error.URLError):
-        return DownloadError(f"Download of {url} failed: {e.reason}")
-    return DownloadError(f"Download of {url} failed: {e}")
+        return _RetryableError(f"Download of {url} failed: {e.reason}")
+    return _RetryableError(f"Download of {url} failed: {e}")
 
 
 def github_token() -> Optional[str]:
@@ -247,8 +260,12 @@ def _hash_file(handle, length: int):
 
 def _download(url: str, request_url: str, token: Optional[str], accept: Optional[str],
               handle, size: Optional[int], sha256: Optional[str],
-              progress: Optional[Progress]) -> None:
-    """Fill the locked `.part` file `handle`, resuming it if that can be verified."""
+              notify: Callable[[int, Optional[int]], None],
+              cancel: Optional[threading.Event] = None) -> None:
+    """
+    Fill the locked `.part` file `handle`, resuming it if that can be verified.
+    `notify(done, size)` is called whenever the bytes in the file change.
+    """
     start = os.fstat(handle.fileno()).st_size
     if start and (sha256 is None or size is None or start > size):
         logger.info(f"Discarding incomplete download ({start} bytes), starting over")
@@ -258,6 +275,7 @@ def _download(url: str, request_url: str, token: Optional[str], accept: Optional
     digest = _hash_file(handle, start) if start else hashlib.sha256()
     handle.truncate(start)
     handle.seek(start)
+    notify(start, size)
 
     try:
         response = _open(_request(request_url, token, accept, start))
@@ -285,9 +303,11 @@ def _download(url: str, request_url: str, token: Optional[str], accept: Optional
                                 f"checksum, so an incomplete download could not be detected")
 
         done = start
-        if progress:
-            progress(done, size)
+        notify(done, size)
         while True:
+            if cancel is not None and cancel.is_set():
+                handle.flush()
+                raise DownloadCancelled(f"Download of {url} cancelled")
             try:
                 data = response.read(CHUNK_SIZE)
             except (OSError, ValueError) as e:      # incl. http.client.IncompleteRead, timeouts
@@ -296,19 +316,219 @@ def _download(url: str, request_url: str, token: Optional[str], accept: Optional
             if not data:
                 break
             handle.write(data)
+            handle.flush()                          # readers follow the file as it grows
             digest.update(data)
             done += len(data)
             if size is not None and done > size:
                 break
-            if progress:
-                progress(done, size)
+            notify(done, size)
 
-    handle.flush()
     if size is not None and done != size:
-        raise _VerifyError(f"Download of {url} is incomplete or too long: {done} of {size} bytes")
+        if done < size:
+            # The connection ended early: a retry can resume
+            raise _RetryableError(f"Download of {url} ended after {done} of {size} bytes")
+        raise _VerifyError(f"Download of {url} is too long: more than {size} bytes")
     if sha256 is not None and digest.hexdigest() != sha256:
         raise _VerifyError(f"Download of {url} does not match its SHA-256 checksum")
     os.fsync(handle.fileno())
+
+
+class Download:
+    """
+    One download into the cache, run in the calling thread (run()) or in a
+    background thread (start()). Readers can follow the `.part` file while it
+    grows: `available`, `size`, `done` and `error` are guarded by `condition`,
+    which is notified on every change. `done` is only set once the file is
+    complete, verified and renamed to `path`.
+    """
+
+    def __init__(self, url: str, cache_dir: str, progress: Optional[Progress] = None):
+        self.url = url
+        self.path = cache_path(url, cache_dir)
+        self.part = part_path(self.path)
+        self.progress = progress
+        self.condition = threading.Condition()
+        self.available = 0
+        self.size: Optional[int] = None
+        self.sha256: Optional[str] = None
+        self.done = False
+        self.error: Optional[BaseException] = None
+        self.started_at = time.monotonic()
+        self._session_start = 0          # bytes present when this run started (for the speed)
+        self._cancel = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._handle = None
+        self._request = (url, None, None)
+
+    # --------------------------------------------------------- setup
+
+    def prepare(self) -> None:
+        """
+        Look up the expected size and checksum and lock the `.part` file.
+        Sets `done` if the file is (or meanwhile was) completed by someone else.
+
+        Raises:
+            DownloadError: If the cache cannot be written, another process
+                downloads the same file, or the release has no such asset
+        """
+        if os.path.isfile(self.path):
+            self._finish()
+            return
+        url = self.url
+        token = github_token() if urlsplit(url).hostname == "github.com" else None
+        asset = github_asset(url, token)
+        request_url, accept = url, None
+        if asset is not None:
+            self.size, self.sha256 = asset.get("size"), _sha256_digest(asset)
+            if token and asset.get("url"):
+                # Works for private repositories too; github.com's download URL does not
+                request_url, accept = asset["url"], "application/octet-stream"
+            if self.sha256 is None:
+                logger.warning(f"GitHub has no SHA-256 for {url}, checking the size only")
+        self._request = (request_url, token, accept)
+
+        directory = os.path.dirname(self.path)
+        created = _created_dirs(directory)
+        try:
+            os.makedirs(directory, exist_ok=True)
+        except OSError as e:
+            raise DownloadError(f"Cannot create cache directory {directory}: {e}") from e
+        _chown_to_sudo_user(created)
+
+        try:
+            fd = os.open(self.part, os.O_RDWR | os.O_CREAT, 0o644)
+        except OSError as e:
+            raise DownloadError(f"Cannot write to the cache: {e}") from e
+        handle = os.fdopen(fd, "r+b")
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            handle.close()
+            raise DownloadError(f"{url} is being downloaded by another process") from None
+        if os.path.isfile(self.path):          # another process finished it meanwhile
+            handle.close()
+            self._finish()
+            return
+        _chown_to_sudo_user([self.part])
+        self._handle = handle
+
+    # --------------------------------------------------------- running
+
+    def run(self) -> str:
+        """
+        Download (after prepare()), retrying network errors with a resume.
+        Returns the cached path; raises DownloadError (also stored in `error`).
+        """
+        if self.done:
+            return self.path
+        handle, self._handle = self._handle, None
+        if handle is None:
+            raise DownloadError("Download.prepare() was not called")
+        request_url, token, accept = self._request
+        logger.info(f"Downloading {self.url} to {self.path}")
+        pauses = list(RETRY_PAUSES)
+        try:
+            with handle:
+                self._session_start = os.fstat(handle.fileno()).st_size
+                while True:
+                    try:
+                        _download(self.url, request_url, token, accept, handle, self.size, self.sha256,
+                                  self._notify, self._cancel)
+                        break
+                    except _RetryableError as e:
+                        if not pauses or self._cancel.is_set():
+                            raise DownloadError(str(e)) from None
+                        pause = pauses.pop(0)
+                        logger.warning(f"{e}; retrying in {pause:g} s")
+                        if self._cancel.wait(pause):
+                            raise DownloadCancelled(f"Download of {self.url} cancelled") from None
+                    except _VerifyError:
+                        os.unlink(self.part)
+                        raise
+                with self.condition:
+                    # Renamed and marked done at once: readers open the right name
+                    os.replace(self.part, self.path)
+                    self.done = True
+                    self.condition.notify_all()
+        except BaseException as e:
+            # The partial file stays for a resume; it can never be taken for the image
+            try:
+                if os.path.exists(self.part) and os.path.getsize(self.part) == 0:
+                    os.unlink(self.part)
+            except OSError:
+                pass
+            with self.condition:
+                self.error = e
+                self.condition.notify_all()
+            raise
+        logger.info(f"Downloaded and verified {self.path}" if self.sha256
+                    else f"Downloaded {self.path} (size checked)")
+        return self.path
+
+    def start(self) -> "Download":
+        """prepare(), then run() in a background thread."""
+        self.prepare()
+        if not self.done:
+            self._thread = threading.Thread(target=self._run_quietly, name="download", daemon=True)
+            self._thread.start()
+        return self
+
+    def _run_quietly(self) -> None:
+        try:
+            self.run()
+        except BaseException as e:
+            if not isinstance(e, DownloadCancelled):
+                logger.error(str(e))
+
+    def cancel(self) -> None:
+        """Stop a running download at the next chunk; its `.part` file stays for a resume."""
+        self._cancel.set()
+
+    def wait(self) -> str:
+        """Wait for a background download; returns the path or raises its error."""
+        if self._thread is not None:
+            self._thread.join()
+        if self.error is not None:
+            raise self.error
+        return self.path
+
+    # --------------------------------------------------------- state
+
+    def _notify(self, done: int, size: Optional[int]) -> None:
+        with self.condition:
+            self.available = done
+            self.size = size
+            self.condition.notify_all()
+        if self.progress:
+            self.progress(done, size)
+
+    def _finish(self) -> None:
+        with self.condition:
+            if self.size is None or not self.available:
+                self.size = self.available = os.path.getsize(self.path)
+            self.done = True
+            self.condition.notify_all()
+
+    @property
+    def speed(self) -> float:
+        """Bytes per second of the running download."""
+        elapsed = time.monotonic() - self.started_at
+        return max(self.available - self._session_start, 0) / elapsed if elapsed > 0 else 0.0
+
+    def open_reader(self) -> int:
+        """A read-only descriptor of the file being downloaded (stays valid across the rename)."""
+        with self.condition:
+            if self.error is not None and not self.done:
+                raise DownloadError(str(self.error))
+            return os.open(self.path if self.done else self.part, os.O_RDONLY)
+
+    def wait_for(self, n: int, timeout: Optional[float] = None) -> None:
+        """Wait until `n` bytes are available or the download has ended; raises its error."""
+        with self.condition:
+            self.condition.wait_for(lambda: self.done or self.error is not None or self.available >= n,
+                                    timeout)
+            if self.error is not None:
+                raise self.error
 
 
 def fetch(url: str, cache_dir: str, progress: Optional[Progress] = None) -> str:
@@ -319,58 +539,12 @@ def fetch(url: str, cache_dir: str, progress: Optional[Progress] = None) -> str:
         ValueError: If the URL cannot be downloaded (see check_url)
         DownloadError: If the download fails or the file does not match its size or checksum
     """
-    path = cache_path(url, cache_dir)
-    if os.path.isfile(path):
-        logger.info(f"Using cached image {path}")
-        return path
-
-    token = github_token() if urlsplit(url).hostname == "github.com" else None
-    asset = github_asset(url, token)
-    size = sha256 = None
-    request_url, accept = url, None
-    if asset is not None:
-        size, sha256 = asset.get("size"), _sha256_digest(asset)
-        if token and asset.get("url"):
-            # Works for private repositories too; github.com's download URL does not
-            request_url, accept = asset["url"], "application/octet-stream"
-        if sha256 is None:
-            logger.warning(f"GitHub has no SHA-256 for {url}, checking the size only")
-
-    directory = os.path.dirname(path)
-    created = _created_dirs(directory)
-    try:
-        os.makedirs(directory, exist_ok=True)
-    except OSError as e:
-        raise DownloadError(f"Cannot create cache directory {directory}: {e}") from e
-    _chown_to_sudo_user(created)
-
-    part = part_path(path)
-    try:
-        fd = os.open(part, os.O_RDWR | os.O_CREAT, 0o644)
-    except OSError as e:
-        raise DownloadError(f"Cannot write to the cache: {e}") from e
-    with os.fdopen(fd, "r+b") as handle:
-        try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            raise DownloadError(f"{url} is being downloaded by another process") from None
-        if os.path.isfile(path):              # another process finished it meanwhile
-            return path
-        _chown_to_sudo_user([part])
-        logger.info(f"Downloading {url} to {path}")
-        try:
-            _download(url, request_url, token, accept, handle, size, sha256, progress)
-        except _VerifyError:
-            os.unlink(part)
-            raise
-        except BaseException:
-            # The partial file stays for a resume; it can never be taken for the image
-            if os.fstat(handle.fileno()).st_size == 0:
-                os.unlink(part)
-            raise
-        os.replace(part, path)
-    logger.info(f"Downloaded and verified {path}" if sha256 else f"Downloaded {path} (size checked)")
-    return path
+    download = Download(url, cache_dir, progress)
+    if os.path.isfile(download.path):
+        logger.info(f"Using cached image {download.path}")
+        return download.path
+    download.prepare()
+    return download.run()
 
 
 # ---------------------------------------------------------------- progress
@@ -407,12 +581,3 @@ def download_progress(interactive: bool, description: str = "Downloading"):
             bar.update(task, completed=done, total=total)
 
         yield update
-
-
-def fetch_image(image: str, cache_dir: Optional[str], interactive: bool = False) -> str:
-    """`image` itself if it is a local path, else the cached file it is downloaded to."""
-    if not is_url(image):
-        return image
-    cache = resolve_cache_dir(cache_dir)
-    with download_progress(interactive, Path(urlsplit(image).path).name) as progress:
-        return fetch(image, cache, progress)
