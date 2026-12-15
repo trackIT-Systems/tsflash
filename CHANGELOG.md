@@ -7,6 +7,8 @@ and this project uses [Semantic Versioning](https://semver.org/) (see "Versionin
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-15
+
 ### Added
 
 - Image URLs are flashed while they download: devices are written as soon as the first bytes arrive, and are only marked `COMPLETED` once the whole download is verified (size and SHA-256); a failed or mismatching download marks them `FAILED`. Works for raw, `.xz`, `.gz`, `.bz2` and zip archives with the image as first member; `--no-stream` / `stream: false` downloads first, as in 0.5.0. The TUI shows the download in its footer; the daemon exits with an error if the download fails for good, so a restart resumes it
@@ -86,7 +88,8 @@ Initial release, for Linux (Raspberry Pi OS) with Python 3.7+.
 - USB 3.0 hubs are merged with their USB 2.0 half, so every physical port is listed once
 - TUI and daemon refuse to start while `devmon` is running
 
-[Unreleased]: https://github.com/trackIT-Systems/tsflash/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/trackIT-Systems/tsflash/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/trackIT-Systems/tsflash/releases/tag/v0.6.0
 [0.5.0]: https://github.com/trackIT-Systems/tsflash/releases/tag/v0.5.0
 [0.4.1]: https://github.com/trackIT-Systems/tsflash/releases/tag/v0.4.1
 [0.4.0]: https://github.com/trackIT-Systems/tsflash/releases/tag/v0.4.0
