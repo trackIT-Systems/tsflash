@@ -3,12 +3,11 @@
 import hashlib
 
 import pytest
+from conftest import compress
 
 from tsflash.bmap import find_bmap, parse_bmap
 from tsflash.flash import flash_image
 from tsflash.image import ImageReadError, open_image
-
-from conftest import compress
 
 BLOCK = 4096
 

@@ -420,7 +420,7 @@ def open_image(path: str, bmap_path: Optional[str] = None) -> Image:
 
 def _with_bmap(image: Image, bmap_path: Optional[str]) -> Image:
     """Attach the image's block map; refuse one that doesn't belong to the image."""
-    from .bmap import find_bmap, parse_bmap   # tsflash.bmap imports this module
+    from .bmap import find_bmap, parse_bmap  # tsflash.bmap imports this module
 
     path = bmap_path or find_bmap(image.path)
     if path is None:

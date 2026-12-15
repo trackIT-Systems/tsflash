@@ -7,6 +7,12 @@ and this project uses [Semantic Versioning](https://semver.org/) (see "Versionin
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-15
+
+### Fixed
+
+- Lint errors that kept CI from publishing 0.8.0 as a GitHub release; no change in behaviour. 0.8.0 is tagged, but has no release
+
 ## [0.8.0] - 2026-12-15
 
 ### Added

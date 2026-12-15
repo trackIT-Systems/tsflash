@@ -80,7 +80,7 @@ def parse_bmap(path: str) -> Bmap:
             raise ValueError(f"Range {text!r} lies outside the image in {path}")
         ranges.append(Range(start, end, element.get("chksum") or element.get("sha1")))
     ranges.sort(key=lambda r: r.start)
-    for a, b in zip(ranges, ranges[1:]):
+    for a, b in zip(ranges, ranges[1:], strict=False):
         if b.start < a.end:
             raise ValueError(f"Overlapping ranges in {path}")
     return Bmap(path, image_size, block_size, ranges, checksum_type)
