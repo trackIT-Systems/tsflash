@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tsflash"
-version = "0.7.0"
+version = "0.8.0"
 description = "Flash OS images to SD cards and Raspberry Pis connected to a USB hub"
 readme = "README.md"
 requires-python = ">=3.13"

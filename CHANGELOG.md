@@ -7,6 +7,8 @@ and this project uses [Semantic Versioning](https://semver.org/) (see "Versionin
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-15
+
 ### Added
 
 - Block maps (`.bmap` from `bmaptool create`): with `IMAGE.bmap` next to a local image (or `flash --bmap FILE`), only the mapped ranges are written, and each range's checksum is verified while writing. A map that doesn't match the image size is ignored with a warning (#5)
