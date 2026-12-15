@@ -439,6 +439,64 @@ def _find_usb3_counterpart(usb2_port_str, hub_relations):
         return usb3_hub
 
 
+def _port_dir(port_str):
+    """The sysfs directory of a hub port: usb1/1-0:1.0/usb1-port2 for "1-2", and
+    1-2/1-2:1.0/1-2-port3 for "1-2.3" (port 3 of the hub at "1-2")."""
+    bus, _, path = port_str.partition("-")
+    if "." in path:
+        hub_path, num = path.rsplit(".", 1)
+        hub = f"{bus}-{hub_path}"
+        return USB_SYSFS_PATH / hub / f"{hub}:1.0" / f"{hub}-port{num}"
+    return USB_SYSFS_PATH / f"usb{bus}" / f"{bus}-0:1.0" / f"usb{bus}-port{path}"
+
+
+def _port_from_dir_name(name):
+    """The port string of a hub port directory: "usb2-port1" -> "2-1", "2-1-port3" -> "2-1.3"."""
+    match = re.fullmatch(r"usb(\d+)-port(\d+)", name)
+    if match:
+        return f"{match.group(1)}-{match.group(2)}"
+    match = re.fullmatch(r"(\d+-[\d.]+)-port(\d+)", name)
+    if match:
+        return f"{match.group(1)}.{match.group(2)}"
+    return None
+
+
+def _peer_port(port_str):
+    """The port the kernel links as the other half of the same physical port (xHCI `peer`), or None."""
+    link = _port_dir(port_str) / "peer"
+    try:
+        return _port_from_dir_name(os.path.basename(os.readlink(link)))
+    except OSError:
+        return None
+
+
+def _bus_is_superspeed(bus):
+    """True for a USB 3.x bus, False for USB 2.0 and slower, None if sysfs doesn't say."""
+    speed = _read_file_safe(USB_SYSFS_PATH / f"usb{bus}" / "speed")
+    try:
+        return float(speed) >= 5000
+    except (TypeError, ValueError):
+        return None
+
+
+def _peer_relations(raw_ports):
+    """USB 3.x port -> its USB 2.0 peer, for every port whose kernel peer link exists.
+
+    The xHCI driver links the two halves of each physical port (root ports and the ports of USB 3
+    hubs); which half is which comes from the bus speed. This pairs ports whatever the bus numbers
+    are (#1).
+    """
+    relations = {}
+    for port_str in raw_ports:
+        peer = _peer_port(port_str)
+        if peer is None or peer not in raw_ports:
+            continue
+        bus, peer_bus = port_str.split("-", 1)[0], peer.split("-", 1)[0]
+        if _bus_is_superspeed(bus) is True and _bus_is_superspeed(peer_bus) is False:
+            relations[port_str] = peer
+    return relations
+
+
 def _merge_port_info(usb2_info, usb3_info):
     """
     Merge port information from USB 2.0 and USB 3.0 buses.
@@ -474,6 +532,10 @@ def unify_ports(raw_ports):
     
     Each physical port appears exactly once in the result.
     Uses USB 2.0 port string as canonical identifier.
+
+    The halves are paired through the kernel's peer links where sysfs has them. Without any, the
+    old heuristic is used: odd bus numbers are USB 2.0, the next even one its USB 3.0 bus, and hubs
+    with the same port path and vendor on both are the same hub.
     
     Args:
         raw_ports: Raw ports dictionary from enumerate_all_usb_ports()
@@ -481,6 +543,19 @@ def unify_ports(raw_ports):
     Returns:
         Unified ports dictionary with merged entries
     """
+    # The kernel's peer links, where it has them; else the bus number heuristic below
+    peers = _peer_relations(raw_ports)
+    if peers:
+        usb3_of = {usb2: usb3 for usb3, usb2 in peers.items()}
+        unified = {}
+        for port_str, port_info in raw_ports.items():
+            if port_str in peers:
+                continue   # merged into its USB 2.0 peer
+            usb3_port = usb3_of.get(port_str)
+            unified[port_str] = (_merge_port_info(port_info, raw_ports[usb3_port]) if usb3_port
+                                 else port_info)
+        return unified
+
     unified = {}
     processed_usb3_ports = set()
     

@@ -173,3 +173,70 @@ def test_format_usb_output(hub_pair):
     assert f"1-1.1: 0x0bda:0x0316 Generic CRW [{hub_pair.dev / 'sda'}]" in lines
     assert "1-1.2: (empty)" in lines
     assert '"1-1.1"' in format_usb_output(ports, json_output=True)
+
+
+# Pairing through the kernel's peer links (#1)
+
+
+def _hub_ports(sysfs, hub, count):
+    """The port directories of a hub (or a root hub "usbN"), as the hub driver creates them."""
+    if hub.startswith("usb"):
+        bus = hub[3:]
+        iface = sysfs.devices / hub / f"{bus}-0:1.0"
+        names = [f"{hub}-port{n}" for n in range(1, count + 1)]
+    else:
+        iface = sysfs.devices / hub / f"{hub}:1.0"
+        names = [f"{hub}-port{n}" for n in range(1, count + 1)]
+    for name in names:
+        (iface / name).mkdir(parents=True, exist_ok=True)
+    return iface
+
+
+def _link_peers(sysfs, a_hub, b_hub, count):
+    """Peer links between port n of a_hub and port n of b_hub, both ways."""
+    a_iface, b_iface = _hub_ports(sysfs, a_hub, count), _hub_ports(sysfs, b_hub, count)
+    for n in range(1, count + 1):
+        (a_iface / f"{a_hub}-port{n}" / "peer").symlink_to(b_iface / f"{b_hub}-port{n}")
+        (b_iface / f"{b_hub}-port{n}" / "peer").symlink_to(a_iface / f"{a_hub}-port{n}")
+
+
+def _speed(sysfs, bus, mbps):
+    (sysfs.devices / f"usb{bus}" / "speed").write_text(f"{mbps}\n")
+
+
+def test_peer_links_pair_hubs_whatever_the_bus_numbers(sysfs):
+    """USB 3.0 on bus 1 and USB 2.0 on bus 2: the odd/even rule gets this backwards."""
+    sysfs.add("usb1", maxchild=1, vendor="1d6b", product="0003")
+    sysfs.add("usb2", maxchild=1, vendor="1d6b", product="0002")
+    _speed(sysfs, 1, 5000)
+    _speed(sysfs, 2, 480)
+    sysfs.add("1-1", maxchild=4, vendor=HUB_VENDOR, product="0817")
+    sysfs.add("2-1", maxchild=4, vendor=HUB_VENDOR, product="2817")
+    _link_peers(sysfs, "usb1", "usb2", 1)
+    _link_peers(sysfs, "1-1", "2-1", 4)
+    sysfs.add("1-1.2", vendor="05e3", product="0749", product_name="Card Reader")
+
+    ports = enumerate_all_usb_ports()
+
+    # the USB 2.0 port strings are the canonical ones; the reader on the USB 3.0 half is merged in
+    assert sorted(ports) == ["2-1", "2-1.1", "2-1.2", "2-1.3", "2-1.4"]
+    assert ports["2-1.2"]["product"] == "Card Reader"
+
+
+def test_hubs_of_different_controllers_are_not_merged(sysfs):
+    """A USB 2.0-only controller (bus 3) and an unrelated USB 3.0 one (bus 4), with hubs of the same
+    vendor at the same path: without peer links between them, they stay two physical hubs."""
+    for bus, speed, product in ((1, 480, "0002"), (2, 5000, "0003"), (3, 480, "0002"), (4, 5000, "0003")):
+        sysfs.add(f"usb{bus}", maxchild=1, vendor="1d6b", product=product)
+        _speed(sysfs, bus, speed)
+    _link_peers(sysfs, "usb1", "usb2", 1)
+    sysfs.add("3-1", maxchild=2, vendor=HUB_VENDOR, product="2817")
+    sysfs.add("4-1", maxchild=2, vendor=HUB_VENDOR, product="0817")
+
+    ports = enumerate_all_usb_ports()
+
+    assert {"3-1", "3-1.1", "4-1", "4-1.1"} <= set(ports)
+
+
+def test_without_peer_links_the_bus_number_heuristic_still_pairs(hub_pair):
+    assert sorted(enumerate_all_usb_ports()) == ["1-1", "1-1.1", "1-1.2", "1-1.3", "1-1.4"]

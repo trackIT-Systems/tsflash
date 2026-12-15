@@ -152,7 +152,7 @@ The default hub is the first hub that has no other hubs below it, which skips hu
 
 A USB 3.0 hub appears to the operating system as two hubs, one for USB 2.0 and one for USB 3.0 devices. tsflash merges each pair, so every physical port is listed once under its USB 2.0 name, whichever half the device uses.
 
-- **Linux:** the halves are on different buses (e.g. `3-1` and `4-1`). The pairing assumes odd bus numbers are USB 2.0 and the next even bus is USB 3.0, which holds on Raspberry Pi 4 and 5 (see [#1](https://github.com/trackIT-Systems/tsflash/issues/1)).
+- **Linux:** the halves are on different buses (e.g. `3-1` and `4-1`). They are paired through the `peer` links the xHCI driver creates between the two halves of each physical port (`/sys/bus/usb/devices/<hub>/<hub>:1.0/<hub>-portN/peer`), and the bus `speed` tells which half is USB 2.0. Bus numbers don't matter. Only without any peer links (no xHCI) does tsflash fall back to assuming odd bus numbers are USB 2.0 and the next even bus is USB 3.0 ([#1](https://github.com/trackIT-Systems/tsflash/issues/1)).
 - **macOS:** the halves are paired by the Container ID both report. Hubs that share a Container ID with more than one other hub (seen on some cheap hub chips) are listed separately.
 
 ## Development
