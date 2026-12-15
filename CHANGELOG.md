@@ -7,6 +7,8 @@ and this project uses [Semantic Versioning](https://semver.org/) (see "Versionin
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-15
+
 ### Added
 
 - TUI setup screen: the image comes from one of three sources, switched with Tab or ←/→: the current directory, the download cache (images downloaded before, shown with their release), or a URL typed or pasted on a line. While the chosen image is opened (or, with `--no-stream`, downloaded), the screen keeps updating and shows the progress
@@ -92,7 +94,8 @@ Initial release, for Linux (Raspberry Pi OS) with Python 3.7+.
 - USB 3.0 hubs are merged with their USB 2.0 half, so every physical port is listed once
 - TUI and daemon refuse to start while `devmon` is running
 
-[Unreleased]: https://github.com/trackIT-Systems/tsflash/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/trackIT-Systems/tsflash/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/trackIT-Systems/tsflash/releases/tag/v0.7.0
 [0.6.0]: https://github.com/trackIT-Systems/tsflash/releases/tag/v0.6.0
 [0.5.0]: https://github.com/trackIT-Systems/tsflash/releases/tag/v0.5.0
 [0.4.1]: https://github.com/trackIT-Systems/tsflash/releases/tag/v0.4.1
