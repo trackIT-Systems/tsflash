@@ -7,6 +7,8 @@ and this project uses [Semantic Versioning](https://semver.org/) (see "Versionin
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-15
+
 ### Added
 
 - Flash from an `https://` URL: `IMAGE` (CLI, TUI) and `image_path` (daemon) may be a URL. The image is downloaded once into a cache laid out like pimod's (`<cache>/<host>/<URL path>`), set with `--cache-dir` / `cache_dir`, else `PIMOD_CACHE`, else `~/.cache/tsflash`. GitHub release assets are checked against their size and SHA-256, other downloads against their size; an incomplete or unverified download is never flashed. Interrupted GitHub downloads are resumed. Private repositories work with `GH_TOKEN` or `gh auth token`. The TUI setup screen also lists the images in the cache ([#7](https://github.com/trackIT-Systems/tsflash/issues/7))
@@ -75,7 +77,8 @@ Initial release, for Linux (Raspberry Pi OS) with Python 3.7+.
 - USB 3.0 hubs are merged with their USB 2.0 half, so every physical port is listed once
 - TUI and daemon refuse to start while `devmon` is running
 
-[Unreleased]: https://github.com/trackIT-Systems/tsflash/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/trackIT-Systems/tsflash/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/trackIT-Systems/tsflash/releases/tag/v0.5.0
 [0.4.1]: https://github.com/trackIT-Systems/tsflash/releases/tag/v0.4.1
 [0.4.0]: https://github.com/trackIT-Systems/tsflash/releases/tag/v0.4.0
 [0.3.0]: https://github.com/trackIT-Systems/tsflash/releases/tag/v0.3.0
