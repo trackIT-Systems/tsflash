@@ -7,6 +7,10 @@ and this project uses [Semantic Versioning](https://semver.org/) (see "Versionin
 
 ## [Unreleased]
 
+### Added
+
+- TUI setup screen: the image comes from one of three sources, switched with Tab or ←/→: the current directory, the download cache (images downloaded before, shown with their release), or a URL typed or pasted on a line. While the chosen image is opened (or, with `--no-stream`, downloaded), the screen keeps updating and shows the progress
+
 ## [0.6.0] - 2026-12-15
 
 ### Added

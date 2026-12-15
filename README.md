@@ -81,7 +81,13 @@ When several devices are flashed at once, each decompresses the image on its own
 sudo tsflash tui [IMAGE] [--port 1-2] [--block-size 4M] [--stable-delay 3] [--cache-dir DIR] [--no-stream]
 ```
 
-Without `IMAGE`, the TUI starts with a setup screen listing the images in the current directory (newest first), followed by those in the download cache, and the USB port tree. The newest image and the default hub are preselected. ↑/↓ change the selection, Enter confirms the image and then the hub, which starts monitoring; Esc goes back to the image and `q` quits. The lists update while the screen is shown, so a hub plugged in later appears and is selected. While monitoring, `s` returns to the setup screen with the current choices preselected.
+Without `IMAGE`, the TUI starts with a setup screen for the image and the USB port tree. The image comes from one of three sources, switched with Tab or ←/→ (or `d`, `c`, `u`):
+
+- **Directory:** the images in the current directory, newest first
+- **Cache:** images downloaded before (see [Images](#images)), newest first, with the release they came from
+- **URL:** a line to type or paste an `https://` URL; Enter selects it, Ctrl-U clears it, Esc cancels. It is flashed like a URL given on the command line
+
+The newest image (from the cache if the directory has none) and the default hub are preselected. ↑/↓ change the selection, Enter confirms the image and then the hub, which starts monitoring; Esc goes back to the image and `q` quits. The lists update while the screen is shown, so a hub plugged in later appears and is selected. While monitoring, `s` returns to the setup screen with the current choices preselected.
 
 Monitors the default hub (or `--port`) and flashes each device after it has been connected for `--stable-delay` seconds. To quit, press `q` or `Ctrl+C` twice within 3 seconds; any other key cancels. Quitting or returning to setup aborts flash operations still running (returning to setup then also needs a second `s`), and the affected devices are listed as incomplete on exit.
 

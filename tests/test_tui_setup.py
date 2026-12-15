@@ -172,7 +172,7 @@ def test_selected_image_is_kept_on_rescan(images):
 def test_no_images(tmp_path):
     screen = SetupScreen(tmp_path, HUBS)
     assert press(screen, "enter") is None
-    assert "No .img or .iso file" in render(screen)
+    assert "No .img or .iso file" in render(screen, width=200)
 
 
 @pytest.fixture
@@ -195,21 +195,150 @@ def test_find_cached_images_skips_partial_downloads(cache):
     assert find_cached_images(cache / "missing") == []
 
 
-def test_cached_images_follow_the_directory(images, cache):
+def test_cache_is_its_own_source(images, cache):
     screen = SetupScreen(images, HUBS, cache_dir=str(cache))
-    assert [p.name for p in screen.images] == ["new.ISO", "mid.img", "old.img",
-                                               "newer.img.xz", "tsOS-base-arm64-2026.12.2.zip"]
-    assert screen.image.name == "new.ISO"
-    text = render(SetupScreen(images, HUBS, cache_dir=str(cache)), width=160)
-    assert "cache: github.com/acme/tsOS-base/releases/download/2026.12.2" in text
+    assert screen.source == "directory"
+    assert [p.name for p in screen.images] == ["new.ISO", "mid.img", "old.img"]
+    press(screen, "down")                                 # mid.img
+    press(screen, "tab")
+    assert screen.source == "cache"
+    assert [p.name for p in screen.images] == ["newer.img.xz", "tsOS-base-arm64-2026.12.2.zip"]
+    assert screen.image.name == "newer.img.xz"
+    press(screen, "down")
+    text = render(screen, width=160)
+    assert "▶ tsOS-base-arm64-2026.12.2.zip" in text
+    assert "acme/tsOS-base @ 2026.12.2" in text
+    assert "Cache (2)" in text and "Directory" in text
+    press(screen, "up")
+    assert "example.com" in render(screen, width=160)    # other URLs: the cache directory
+    press(screen, "down")
+    press(screen, "left")                                 # back: the selection is remembered
+    assert screen.source == "directory" and screen.image.name == "mid.img"
+    press(screen, "c")
+    assert screen.image.name == "tsOS-base-arm64-2026.12.2.zip"
+    assert press(screen, "enter") is None and screen.focus == PORTS
+
+
+def test_sources_cycle(images, cache):
+    screen = SetupScreen(images, HUBS, cache_dir=str(cache))
+    sources = []
+    for _ in range(4):
+        press(screen, "right")
+        sources.append(screen.source)
+    assert sources == ["cache", "url", "directory", "cache"]
+    press(screen, "shift-tab")
+    assert screen.source == "directory"
+
+
+def test_cached_file_preselected_opens_cache_tab(images, cache):
+    cached = cache / "example.com" / "newer.img.xz"
+    screen = SetupScreen(images, HUBS, image=cached, cache_dir=str(cache))
+    assert screen.source == "cache" and screen.image == cached
+    assert cached not in screen.dir_images
 
 
 def test_cached_image_alone_can_be_selected(tmp_path, cache):
     empty = tmp_path / "empty"
     empty.mkdir()
     screen = SetupScreen(empty, HUBS, cache_dir=str(cache))
+    assert screen.source == "cache"                       # nothing local: the cache comes first
     assert screen.image.name == "newer.img.xz"
     assert press(screen, "enter") is None and screen.focus == PORTS
+
+
+# Entering a URL
+
+URL = "https://github.com/acme/tsOS-base/releases/download/2026.12.2/tsOS-base-arm64-2026.12.2.zip"
+
+
+def type_text(screen, text):
+    for char in text:
+        assert screen.handle_key(char) is None
+
+
+def test_enter_a_url(images):
+    screen = SetupScreen(images, HUBS)
+    press(screen, "u")
+    assert screen.source == "url" and screen.editing and screen.image is None
+    assert press(screen, "enter") is None and "Only https" in screen.message   # empty line
+    type_text(screen, "q" + URL)                     # q is typed, not quit
+    press(screen, "backspace")
+    press(screen, "\x15")                            # Ctrl-U clears
+    assert screen.url_text == ""
+    type_text(screen, URL)
+    assert "URL › " + URL in render(screen, width=200)
+    assert press(screen, "enter") is None
+    assert not screen.editing and screen.image == URL and screen.focus == PORTS
+    assert press(screen, "enter") == "start"
+
+
+def test_url_tab_by_tab_key(images):
+    screen = SetupScreen(images, HUBS)
+    press(screen, "tab", "tab")
+    assert screen.source == "url" and screen.editing
+    type_text(screen, URL)
+    press(screen, "tab")                             # Tab leaves the line, the text stays
+    assert screen.source == "directory" and screen.image.name == "new.ISO"
+    press(screen, "u")
+    assert screen.url_text == URL
+
+
+def test_invalid_url_keeps_the_line_open(images):
+    screen = SetupScreen(images, HUBS)
+    press(screen, "u")
+    type_text(screen, "http://example.com/a.img")
+    press(screen, "enter")
+    assert screen.editing and screen.url_text == "http://example.com/a.img"
+    assert "Only https" in screen.message
+
+
+def test_esc_cancels_url_entry(images):
+    screen = SetupScreen(images, HUBS)
+    image = screen.image
+    press(screen, "u")
+    type_text(screen, URL)
+    press(screen, "esc")
+    assert screen.source == "directory" and screen.image == image and screen.url is None
+
+
+def test_back_from_ports_edits_the_url_again(images):
+    screen = SetupScreen(images, HUBS)
+    press(screen, "u")
+    type_text(screen, URL)
+    press(screen, "enter", "esc")
+    assert screen.editing and screen.url_text == URL
+    press(screen, "enter")
+    assert screen.focus == PORTS and screen.image == URL
+
+
+def test_entered_url_survives_rescans(images):
+    screen = SetupScreen(images, HUBS)
+    press(screen, "u")
+    type_text(screen, URL)
+    press(screen, "enter")
+    screen.update_images(find_images(images))
+    assert screen.image == URL
+    press(screen, "esc", "esc")                       # back to the line, then cancel it
+    assert screen.source == "directory" and screen.image.name == "new.ISO"
+
+
+def test_url_preselected_from_command_line(images):
+    screen = SetupScreen(images, HUBS, image=URL)
+    assert screen.source == "url" and screen.image == URL and screen.url_text == URL
+
+
+def test_keys_are_ignored_while_opening(images):
+    screen = SetupScreen(images, HUBS)
+    screen.busy = "Opening..."
+    assert press(screen, "down", "enter", "u", "tab") is None and screen.source == "directory"
+    assert "Opening..." in render(screen)
+    assert press(screen, "q") == "quit"
+
+
+def test_no_images_hints_at_other_sources(tmp_path):
+    screen = SetupScreen(tmp_path, HUBS)
+    press(screen, "enter")
+    assert "Tab switches" in screen.message
 
 
 # Rendering
@@ -245,11 +374,13 @@ def patched(self, *a, **k):
     k.setdefault('enumerate_ports', fake)
     init(self, *a, **k)
 monitor.PortMonitor.__init__ = patched
+if len(sys.argv) > 2:   # a URL "downloads" the local image given as second argument
+    tui.open_url_image = lambda url, cache_dir, stream, progress=None: tui.open_image(sys.argv[2])
 sys.exit(tui.run_tui(None, directory=sys.argv[1]))
 """
 
 
-def run_on_pty(directory, keys):
+def run_on_pty(directory, keys, *extra):
     """
     Run the TUI on a pty and type `keys` into it. A key can be given as
     (key, marker): it is then only sent once `marker` was output after the
@@ -258,7 +389,7 @@ def run_on_pty(directory, keys):
     import pty
 
     master, slave = pty.openpty()
-    proc = subprocess.Popen([sys.executable, "-c", DRIVER, str(directory)],
+    proc = subprocess.Popen([sys.executable, "-c", DRIVER, str(directory), *map(str, extra)],
                             stdin=slave, stdout=slave, stderr=slave, close_fds=True)
     os.close(slave)
     output = b""
@@ -335,3 +466,13 @@ def test_find_images_includes_compressed(tmp_path):
         path.write_bytes(b"x")
         os.utime(path, (1000 - i, 1000 - i))
     assert [p.name for p in find_images(tmp_path)] == ["a.img.xz", "b.iso.gz", "c.img.bz2", "d.zip"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a pty")
+def test_url_entered_on_setup_screen_starts_monitor(tmp_path, image_file):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    output, exit_code = run_on_pty(empty, [
+        (b"u", "tsflash setup"), (URL.encode(), "URL"), (b"\r", "zip"), b"\r"], image_file)
+    assert "q / Ctrl-C: quit" in output            # the monitor view is shown
+    assert exit_code is None

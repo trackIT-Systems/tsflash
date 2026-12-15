@@ -405,42 +405,82 @@ class TerminalSession:
 def _start_from_setup(session: TerminalSession, port: Optional[str], settings: Dict[str, str],
                       make_config: Callable[[str, str], DaemonConfig],
                       directory: Optional[str] = None, image_path: Optional[str] = None,
-                      cache_dir: Optional[str] = None):
+                      cache_dir: Optional[str] = None,
+                      open_source: Callable[..., object] = None):
     """
-    Run the setup screen until the user starts or quits.
+    Run the setup screen until the user starts or quits. The chosen image (a
+    file or a URL) is opened by `open_source(source, progress)` in a thread,
+    so the screen keeps updating while a URL starts (or finishes) downloading.
 
     Returns:
         (config, image, ports_data, monitor_port), or None if the user quit
     """
+    if open_source is None:
+        def open_source(source, progress=None):
+            return open_image(source)
     screen = SetupScreen(Path(directory or os.getcwd()), enumerate_all_usb_ports(), port,
-                         Path(image_path) if image_path else None, cache_dir=cache_dir)
+                         image_path, cache_dir=cache_dir)
     system_disks = get_system_disks()
     quit_requested = threading.Event()
     session.on_sigint = quit_requested.set
     session.on_sigterm = quit_requested.set
     last_scan = time.monotonic()
+    opening = None   # (thread, result, config, progress) while an image is being opened
+
+    def start_opening(config: DaemonConfig):
+        result, progress = {}, {}
+
+        def update(done, total):
+            progress.update(done=done, total=total)
+
+        def work():
+            try:
+                result["image"] = open_source(config.image_path, update)
+            except BaseException as e:
+                result["error"] = e
+
+        thread = threading.Thread(target=work, name="open-image", daemon=True)
+        thread.start()
+        return thread, result, config, progress
 
     while not quit_requested.is_set():
         for key in session.keys():
             action = screen.handle_key(key)
             if action == "quit":
                 return None
-            if action != "start":
-                continue
-            try:
-                config = make_config(str(screen.image), screen.port)
-                image = open_image(config.image_path)
-            except (ValueError, IOError) as e:
-                screen.message = str(e)
-                continue
-            ports_data = enumerate_all_usb_ports()
-            if screen.port not in ports_data:
-                image.close()
-                screen.update_ports(ports_data)
-                screen.message = f"Port {config.port} is gone"
-                continue
-            log_image(image, DEFAULT_MAX_WORKERS, parse_block_size(config.block_size))
-            return config, image, ports_data, screen.port
+            if action == "start":
+                try:
+                    config = make_config(str(screen.image), screen.port)
+                except ValueError as e:
+                    screen.message = str(e)
+                    continue
+                screen.busy = f"Opening {screen.image}..."
+                opening = start_opening(config)
+
+        if opening is not None:
+            thread, result, config, progress = opening
+            if thread.is_alive():
+                if progress.get("total"):
+                    screen.busy = (f"Downloading {progress['done'] * 100 // progress['total']}% of "
+                                   f"{_format_size(progress['total'])} - q to quit")
+            else:
+                opening = None
+                screen.busy = None
+                if "error" in result:
+                    screen.message = str(result["error"])
+                else:
+                    image = result["image"]
+                    if is_url(config.image_path):
+                        config.source_url = config.image_path
+                        config.image_path = image.path or config.image_path
+                    ports_data = enumerate_all_usb_ports()
+                    if screen.port not in ports_data:
+                        image.close()
+                        screen.update_ports(ports_data)
+                        screen.message = f"Port {config.port} is gone"
+                    else:
+                        log_image(image, DEFAULT_MAX_WORKERS, parse_block_size(config.block_size))
+                        return config, image, ports_data, screen.port
 
         if time.monotonic() - last_scan >= SETUP_RESCAN_INTERVAL:
             last_scan = time.monotonic()
@@ -557,6 +597,12 @@ def run_tui(
             'stream': stream,
         })
 
+    def open_source(source: str, progress=None):
+        """A local image, or a URL from the cache or while it downloads (or downloaded first)."""
+        if not is_url(source):
+            return open_image(source)
+        return open_url_image(source, cache_dir, stream=stream, progress=progress)
+
     image = None
     try:
         parse_block_size(block_size)  # fail before the setup screen
@@ -577,7 +623,9 @@ def run_tui(
             except (IOError, ValueError) as e:
                 _report_error(f"Could not open image: {e}")
                 return 1
-            config.image_path = image.path or config.image_path   # the cached file for a URL
+            if is_url(image_path):
+                config.source_url = image_path
+                config.image_path = image.path or config.image_path   # the cached file
 
             log_image(image, DEFAULT_MAX_WORKERS, parse_block_size(config.block_size))
             ports_data = enumerate_all_usb_ports()
@@ -597,7 +645,8 @@ def run_tui(
             while True:
                 if image is None:
                     started = _start_from_setup(session, port, settings, make_config,
-                                                directory, image_path, resolve_cache_dir(cache_dir))
+                                                directory, image_path, resolve_cache_dir(cache_dir),
+                                                open_source)
                     if started is None:
                         break
                     config, image, ports_data, monitor_port = started
@@ -619,7 +668,8 @@ def run_tui(
                     break
                 # Back to setup, with the current choices preselected (an unfinished
                 # download is cancelled with its image and resumes when started again)
-                image_path = config.image_path if os.path.isfile(config.image_path) else None
+                image_path = (config.image_path if os.path.isfile(config.image_path)
+                              else getattr(config, "source_url", None))
                 port = monitor_port
 
         # Tell the user which devices were left incomplete
