@@ -37,6 +37,32 @@ def test_flash_refuses_system_disk(image_file, monkeypatch):
     assert cli.cmd_flash(_flash_args(image_file, "/dev/mmcblk0p2")) == 1
 
 
+def test_flash_downloads_url_first(image_file, monkeypatch):
+    monkeypatch.setattr(cli, "validate_block_device", lambda path: (True, None))
+    monkeypatch.setattr(cli, "disk_for_device", lambda path: {"sda"})
+    monkeypatch.setattr(cli, "get_system_disks", lambda: {"mmcblk0"})
+    fetched, flashed = [], []
+    monkeypatch.setattr(cli, "fetch_image", lambda url, cache_dir, interactive:
+                        fetched.append((url, cache_dir, interactive)) or str(image_file))
+    monkeypatch.setattr(cli, "flash_image", lambda image, target, *a, **k: flashed.append(image.path))
+    args = _flash_args("https://example.com/image.img", "/dev/sda")
+    args.cache_dir = "/cache"
+
+    assert cli.cmd_flash(args) == 0
+    assert fetched == [("https://example.com/image.img", "/cache", False)]
+    assert flashed == [str(image_file)]
+
+
+def test_flash_reports_failed_download(monkeypatch, caplog):
+    def fail(url, cache_dir, interactive):
+        raise IOError("HTTP 404")
+
+    monkeypatch.setattr(cli, "fetch_image", fail)
+    monkeypatch.setattr(cli, "flash_image", lambda *a, **k: pytest.fail("must not flash"))
+    assert cli.cmd_flash(_flash_args("https://example.com/image.img", "/dev/sda")) == 1
+    assert "Could not download image: HTTP 404" in caplog.text
+
+
 def test_flash_allows_other_disk(image_file, monkeypatch):
     monkeypatch.setattr(cli, "validate_block_device", lambda path: (True, None))
     monkeypatch.setattr(cli, "disk_for_device", lambda path: {"sda"})
@@ -321,10 +347,11 @@ def test_tui_passes_options(monkeypatch, verbose, quiet, level):
     calls = []
     monkeypatch.setattr(cli, "check_devmon_and_exit", lambda: 0)
     monkeypatch.setattr(cli, "run_tui", lambda **kwargs: calls.append(kwargs) or 0)
-    args = _flags(verbose, quiet, image_path="a.img", port="1-2", block_size="1M", stable_delay=0.5)
+    args = _flags(verbose, quiet, image_path="a.img", port="1-2", block_size="1M", stable_delay=0.5,
+                  cache_dir="/cache")
     assert cli.cmd_tui(args) == 0
     assert calls == [{"image_path": "a.img", "port": "1-2", "block_size": "1M",
-                      "stable_delay": 0.5, "log_level": level}]
+                      "stable_delay": 0.5, "log_level": level, "cache_dir": "/cache"}]
 
 
 def test_tui_without_image_starts_setup_in_a_terminal(monkeypatch):

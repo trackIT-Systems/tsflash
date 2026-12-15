@@ -10,7 +10,7 @@ from rich.console import Console
 
 from tsflash import cli
 from tsflash.keys import decode
-from tsflash.tui_setup import IMAGES, PORTS, SetupScreen, find_images
+from tsflash.tui_setup import IMAGES, PORTS, SetupScreen, find_cached_images, find_images
 from tsflash.usb import find_first_usb_hub
 
 EMPTY = {"vendor_id": None, "product_id": None, "manufacturer": None, "product": None,
@@ -173,6 +173,43 @@ def test_no_images(tmp_path):
     screen = SetupScreen(tmp_path, HUBS)
     assert press(screen, "enter") is None
     assert "No .img or .iso file" in render(screen)
+
+
+@pytest.fixture
+def cache(tmp_path):
+    cache = tmp_path / "cache"
+    release = cache / "github.com/acme/tsOS-base/releases/download/2026.12.2"
+    release.mkdir(parents=True)
+    for name, mtime in (("tsOS-base-arm64-2026.12.2.zip", 500), (".tsOS-lite.zip.part", 600),
+                        ("checksums.txt", 700)):
+        (release / name).write_bytes(b"x")
+        os.utime(release / name, (mtime, mtime))
+    (cache / "example.com").mkdir()
+    (cache / "example.com" / "newer.img.xz").write_bytes(b"x")
+    os.utime(cache / "example.com" / "newer.img.xz", (800, 800))
+    return cache
+
+
+def test_find_cached_images_skips_partial_downloads(cache):
+    assert [p.name for p in find_cached_images(cache)] == ["newer.img.xz", "tsOS-base-arm64-2026.12.2.zip"]
+    assert find_cached_images(cache / "missing") == []
+
+
+def test_cached_images_follow_the_directory(images, cache):
+    screen = SetupScreen(images, HUBS, cache_dir=str(cache))
+    assert [p.name for p in screen.images] == ["new.ISO", "mid.img", "old.img",
+                                               "newer.img.xz", "tsOS-base-arm64-2026.12.2.zip"]
+    assert screen.image.name == "new.ISO"
+    text = render(SetupScreen(images, HUBS, cache_dir=str(cache)), width=160)
+    assert "cache: github.com/acme/tsOS-base/releases/download/2026.12.2" in text
+
+
+def test_cached_image_alone_can_be_selected(tmp_path, cache):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    screen = SetupScreen(empty, HUBS, cache_dir=str(cache))
+    assert screen.image.name == "newer.img.xz"
+    assert press(screen, "enter") is None and screen.focus == PORTS
 
 
 # Rendering

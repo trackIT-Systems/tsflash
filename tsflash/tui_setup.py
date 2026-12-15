@@ -1,7 +1,7 @@
 """Setup screen of `tsflash tui` when started without an image.
 
-One full-screen page with two lists, the images in the current directory and
-the USB port tree. The arrow keys move the selection, Enter confirms the image
+One full-screen page with two lists, the images in the current directory
+(followed by those in the download cache) and the USB port tree. The arrow keys move the selection, Enter confirms the image
 and then the hub (which starts monitoring), Esc goes back to the image. The lists are refreshed while the page
 is shown, so a hub plugged in later appears (and is selected) by itself.
 """
@@ -46,6 +46,25 @@ def find_images(directory: Path) -> List[Path]:
     return [path for _, path in sorted(images, key=lambda item: (-item[0], item[1].name))]
 
 
+def find_cached_images(cache_dir) -> List[Path]:
+    """
+    Image files anywhere below the download cache, newest first. Unfinished
+    downloads (hidden .part files) are left out.
+    """
+    images = []
+    for root, dirs, files in os.walk(cache_dir):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for name in files:
+            if name.startswith(".") or suffix_format(name) is None:
+                continue
+            path = Path(root) / name
+            try:
+                images.append((path.stat().st_mtime, path))
+            except OSError:
+                continue
+    return [path for _, path in sorted(images, key=lambda item: (-item[0], str(item[1])))]
+
+
 def find_hubs(ports: Dict[str, dict]) -> List[str]:
     """Ports with ports below them, in port order."""
     return [p for p in sorted(ports, key=port_sort_key)
@@ -84,9 +103,13 @@ class SetupScreen:
     """State and rendering of the setup screen; keys come in through handle_key()."""
 
     def __init__(self, directory: Path, ports: Dict[str, dict], port: Optional[str] = None,
-                 image: Optional[Path] = None):
-        """`port` and `image` preselect a hub and an image (e.g. from the command line)."""
+                 image: Optional[Path] = None, cache_dir: Optional[str] = None):
+        """
+        `port` and `image` preselect a hub and an image (e.g. from the command
+        line). Images in `cache_dir` are listed after those in `directory`.
+        """
         self.directory = Path(os.path.abspath(directory))
+        self.cache_dir = Path(os.path.abspath(cache_dir)) if cache_dir else None
         self.extra_image = Path(os.path.abspath(image)) if image else None
         self.images: List[Path] = []
         self.image: Optional[Path] = None
@@ -96,15 +119,17 @@ class SetupScreen:
         self._port_chosen = port is not None
         self.focus = IMAGES
         self.message: Optional[str] = None
-        self.update_images(find_images(self.directory))
+        self.update_images(find_images(self.directory),
+                           find_cached_images(self.cache_dir) if self.cache_dir else [])
         if self.extra_image is not None:
             self.image = self.extra_image
         self.update_ports(ports)
 
     # Data updates
 
-    def update_images(self, images: List[Path]) -> None:
-        """New image list; keeps the selected image if it is still there."""
+    def update_images(self, images: List[Path], cached: Optional[List[Path]] = None) -> None:
+        """New image lists (directory, cache); keeps the selected image if it is still there."""
+        images = images + [path for path in cached or [] if path not in images]
         if self.extra_image is not None and self.extra_image not in images:
             images = [self.extra_image] + images   # preselected image from elsewhere
         self.images = images
@@ -134,7 +159,7 @@ class SetupScreen:
             self.focus = IMAGES
         elif key == "enter" and self.focus == IMAGES:
             if self.image is None:
-                self.message = f"No .img or .iso file in {display_path(self.directory)}"
+                self.message = f"No .img or .iso file in {display_path(self.directory)} or the download cache"
             else:
                 self.focus = PORTS
         elif key == "enter":
@@ -166,6 +191,7 @@ class SetupScreen:
         table.add_column(no_wrap=True)
         table.add_column(justify="right", style="dim")
         table.add_column(style="dim")
+        table.add_column(style="dim", no_wrap=True, overflow="ellipsis")
         for path in self.images:
             selected = path == self.image
             try:
@@ -176,8 +202,16 @@ class SetupScreen:
                 size, modified = "?", "?"
             name = Text((IMAGE_MARKER if selected else "  ") + path.name,
                         style="bold yellow" if selected else "")
-            table.add_row(name, size, modified)
+            table.add_row(name, size, modified, self._location(path))
         return table
+
+    def _location(self, path: Path) -> str:
+        """Where an image outside the listed directory is: its cache directory, or its path."""
+        if path.parent == self.directory:
+            return ""
+        if self.cache_dir is not None and path.is_relative_to(self.cache_dir):
+            return f"cache: {path.parent.relative_to(self.cache_dir)}"
+        return display_path(path.parent)
 
     def _panel(self, content, title: str, focus: str) -> Panel:
         focused = self.focus == focus
@@ -193,8 +227,9 @@ class SetupScreen:
         if self.images:
             images = Window(self._images_list(), IMAGE_MARKER)
         else:
-            images = Text("No images (.img, .iso, .img.xz, .img.gz, .img.bz2, .zip) here. Start tsflash in "
-                          "the image's directory or pass the image: tsflash tui IMAGE", style="dim")
+            images = Text("No images (.img, .iso, .img.xz, .img.gz, .img.bz2, .zip) here or in the download "
+                          "cache. Start tsflash in the image's directory or pass the image (a path or an "
+                          "https:// URL): tsflash tui IMAGE", style="dim")
 
         if self.ports:
             trees = build_tree(self.ports, system_disks, device_size, self.port,

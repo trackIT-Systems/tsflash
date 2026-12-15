@@ -62,3 +62,19 @@ def test_unsupported_image_name(tmp_path):
     path.write_bytes(b"\0" * 10)
     with pytest.raises(ValueError, match="Unsupported file name"):
         make(path)
+
+
+def test_url_image_is_checked_by_name_only():
+    config = DaemonConfig({"image_path": "https://example.com/a/image.img.xz", "cache_dir": "/data/cache"})
+    assert config.cache_dir == "/data/cache"
+
+
+@pytest.mark.parametrize("url", ["https://example.com/notes.txt", "http://example.com/a.img"])
+def test_unusable_url_rejected(url):
+    with pytest.raises(ValueError):
+        DaemonConfig({"image_path": url})
+
+
+def test_cache_dir_must_be_a_string(image_file):
+    with pytest.raises(ValueError, match="cache_dir"):
+        make(image_file, cache_dir=5)

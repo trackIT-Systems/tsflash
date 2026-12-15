@@ -6,10 +6,12 @@ import sys
 from typing import Optional
 
 from .config import load_config
+from .download import fetch_image, is_url
 from .flash import parse_block_size
 from .image import log_image, open_image
 from .monitor import DEFAULT_MAX_WORKERS, PortMonitor, find_monitor_port
 from .usb import enumerate_all_usb_ports
+from .validators import validate_image_file
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +70,18 @@ def run_daemon(config_path: Optional[str] = None, log_level: Optional[str] = Non
         logger.info(f"Block size: {config.block_size}")
         logger.info(f"Stable delay: {config.stable_delay}s")
         
+        # A URL is downloaded into the cache first (or taken from it)
+        if is_url(config.image_path):
+            try:
+                config.image_path = fetch_image(config.image_path, config.cache_dir)
+            except (IOError, ValueError) as e:
+                logger.error(f"Could not download image: {e}")
+                return 1
+            is_valid, error = validate_image_file(config.image_path)
+            if not is_valid:
+                logger.error(error)
+                return 1
+
         # Raw images are memory-mapped once; compressed ones are decompressed per device
         try:
             image = open_image(config.image_path)

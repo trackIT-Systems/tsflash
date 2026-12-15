@@ -21,6 +21,7 @@ from rich.table import Table, box
 from rich.text import Text
 
 from .config import DaemonConfig
+from .download import fetch_image, is_url, resolve_cache_dir
 from .flash import parse_block_size
 from .image import log_image, open_image
 from .keys import KeyReader
@@ -37,7 +38,7 @@ from .monitor import (
     PortMonitor,
     find_monitor_port,
 )
-from .tui_setup import SetupScreen, find_images
+from .tui_setup import SetupScreen, find_cached_images, find_images
 from .usb import block_device_size, enumerate_all_usb_ports, filter_ports_by_limit
 from .validators import get_system_disks
 
@@ -381,7 +382,8 @@ class TerminalSession:
 
 def _start_from_setup(session: TerminalSession, port: Optional[str], settings: Dict[str, str],
                       make_config: Callable[[str, str], DaemonConfig],
-                      directory: Optional[str] = None, image_path: Optional[str] = None):
+                      directory: Optional[str] = None, image_path: Optional[str] = None,
+                      cache_dir: Optional[str] = None):
     """
     Run the setup screen until the user starts or quits.
 
@@ -389,7 +391,7 @@ def _start_from_setup(session: TerminalSession, port: Optional[str], settings: D
         (config, image, ports_data, monitor_port), or None if the user quit
     """
     screen = SetupScreen(Path(directory or os.getcwd()), enumerate_all_usb_ports(), port,
-                         Path(image_path) if image_path else None)
+                         Path(image_path) if image_path else None, cache_dir=cache_dir)
     system_disks = get_system_disks()
     quit_requested = threading.Event()
     session.on_sigint = quit_requested.set
@@ -424,7 +426,8 @@ def _start_from_setup(session: TerminalSession, port: Optional[str], settings: D
                 screen.update_ports(enumerate_all_usb_ports())
             except RuntimeError as e:
                 screen.message = str(e)
-            screen.update_images(find_images(screen.directory))
+            screen.update_images(find_images(screen.directory),
+                                 find_cached_images(screen.cache_dir) if screen.cache_dir else [])
 
         session.show(screen.render(settings, system_disks, block_device_size))
         time.sleep(0.05)
@@ -498,6 +501,7 @@ def run_tui(
     stable_delay: float = 3.0,
     log_level: str = "INFO",
     directory: Optional[str] = None,
+    cache_dir: Optional[str] = None,
 ) -> int:
     """
     Run the text-based UI for monitoring tsflash operations.
@@ -510,6 +514,8 @@ def run_tui(
         stable_delay: Seconds to wait after device appears before flashing (default: 3.0)
         log_level: Logging level (default: "INFO")
         directory: Directory listed on the setup screen (default: current directory)
+        cache_dir: Download cache for image URLs, also listed on the setup screen
+            (default: $PIMOD_CACHE, else ~/.cache/tsflash)
 
     Returns:
         Exit code (0 for success, non-zero for error)
@@ -520,13 +526,22 @@ def run_tui(
             'port': monitor_port,
             'block_size': block_size,
             'stable_delay': stable_delay,
-            'log_level': log_level
+            'log_level': log_level,
+            'cache_dir': cache_dir,
         })
 
     image = None
     try:
         parse_block_size(block_size)  # fail before the setup screen
         log_handler = _setup_logging(log_level)
+
+        if image_path is not None and is_url(image_path):
+            # Download before the monitor starts, with a progress bar
+            try:
+                image_path = fetch_image(image_path, cache_dir, interactive=sys.stdout.isatty())
+            except (IOError, ValueError) as e:
+                _report_error(f"Could not download image: {e}")
+                return 1
 
         if image_path is not None:
             config = make_config(image_path, port)
@@ -554,7 +569,7 @@ def run_tui(
             while True:
                 if image is None:
                     started = _start_from_setup(session, port, settings, make_config,
-                                                directory, image_path)
+                                                directory, image_path, resolve_cache_dir(cache_dir))
                     if started is None:
                         break
                     config, image, ports_data, monitor_port = started

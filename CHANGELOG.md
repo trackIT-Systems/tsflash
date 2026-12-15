@@ -7,6 +7,10 @@ and this project uses [Semantic Versioning](https://semver.org/) (see "Versionin
 
 ## [Unreleased]
 
+### Added
+
+- Flash from an `https://` URL: `IMAGE` (CLI, TUI) and `image_path` (daemon) may be a URL. The image is downloaded once into a cache laid out like pimod's (`<cache>/<host>/<URL path>`), set with `--cache-dir` / `cache_dir`, else `PIMOD_CACHE`, else `~/.cache/tsflash`. GitHub release assets are checked against their size and SHA-256, other downloads against their size; an incomplete or unverified download is never flashed. Interrupted GitHub downloads are resumed. Private repositories work with `GH_TOKEN` or `gh auth token`. The TUI setup screen also lists the images in the cache ([#7](https://github.com/trackIT-Systems/tsflash/issues/7))
+
 ## [0.4.1] - 2026-12-14
 
 ### Fixed

@@ -198,3 +198,30 @@ def test_main_passes_arguments(monkeypatch, argv, config, log_level):
         daemon.main()
     assert exit_info.value.code == 3
     assert calls == [(config, log_level)]
+
+
+URL = "https://example.com/images/image.img"
+
+
+def test_downloads_image_url_into_cache(env, monkeypatch):
+    calls = []
+    local = str(env.image_file)
+    monkeypatch.setattr(daemon, "fetch_image",
+                        lambda url, cache_dir: calls.append((url, cache_dir)) or local)
+    env.image_file = URL
+    assert daemon.run_daemon(env.write_config(cache_dir="/data/cache")) == 0
+    assert calls == [(URL, "/data/cache")]
+    assert env.images[0].path == env.monitor.config.image_path == local
+
+
+def test_failed_download_exits(env, monkeypatch, caplog):
+    from tsflash.download import DownloadError
+
+    def fail(url, cache_dir):
+        raise DownloadError("HTTP 404")
+
+    monkeypatch.setattr(daemon, "fetch_image", fail)
+    env.image_file = URL
+    assert daemon.run_daemon(env.write_config()) == 1
+    assert FakeMonitor.instances == [] and env.images == []
+    assert "Could not download image: HTTP 404" in caplog.text

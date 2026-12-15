@@ -8,6 +8,7 @@ import sys
 
 from . import __version__
 from .daemon import run_daemon
+from .download import fetch_image
 from .flash import flash_image
 from .image import open_image
 from .rpiboot import run_rpiboot
@@ -109,6 +110,14 @@ def cmd_flash(args):
     """Handle the flash command."""
     logger = logging.getLogger(__name__)
     
+    # A URL is downloaded into the cache first (or taken from it)
+    try:
+        args.image_path = fetch_image(args.image_path, getattr(args, 'cache_dir', None),
+                                      interactive=not args.non_interactive and sys.stderr.isatty())
+    except (IOError, ValueError) as e:
+        logger.error(f"Could not download image: {e}")
+        return 1
+
     # Validate image file
     logger.debug(f"Validating image file: {args.image_path}")
     is_valid, error_msg = validate_image_file(args.image_path)
@@ -247,7 +256,8 @@ def cmd_tui(args):
         port=args.port,
         block_size=args.block_size,
         stable_delay=args.stable_delay,
-        log_level=log_level
+        log_level=log_level,
+        cache_dir=getattr(args, 'cache_dir', None),
     )
 
 
@@ -286,7 +296,8 @@ def main():
     flash_parser.add_argument(
         'image_path',
         metavar='IMAGE-PATH',
-        help='Path to the OS image file (.img or .iso, optionally compressed: .img.xz, .img.gz, .img.bz2, .zip)'
+        help='Path or https:// URL of the OS image (.img or .iso, optionally compressed: '
+             '.img.xz, .img.gz, .img.bz2, .zip). URLs are downloaded into the cache first'
     )
     flash_parser.add_argument(
         'target',
@@ -296,6 +307,12 @@ def main():
         '--block-size',
         default='4M',
         help='Block size for reading/writing (default: 4M). Examples: 4M, 1M, 512K'
+    )
+    flash_parser.add_argument(
+        '--cache-dir',
+        metavar='DIR',
+        help='Directory for downloaded images, laid out like pimod\'s cache '
+             '(default: $PIMOD_CACHE, else ~/.cache/tsflash)'
     )
     flash_parser.add_argument(
         '--non-interactive',
@@ -355,7 +372,7 @@ def main():
         'image_path',
         metavar='IMAGE-PATH',
         nargs='?',
-        help='Path to the image file to flash. Without it, a setup page asks '
+        help='Path or https:// URL of the image to flash. Without it, a setup page asks '
              'for the image and the port'
     )
     tui_parser.add_argument(
@@ -373,6 +390,12 @@ def main():
         type=float,
         default=3.0,
         help='Seconds to wait after device appears before flashing (default: 3)'
+    )
+    tui_parser.add_argument(
+        '--cache-dir',
+        metavar='DIR',
+        help='Directory for downloaded images, laid out like pimod\'s cache '
+             '(default: $PIMOD_CACHE, else ~/.cache/tsflash)'
     )
     
     # Parse arguments

@@ -30,16 +30,26 @@ class DaemonConfig:
         if not isinstance(self.image_path, str):
             raise ValueError("image_path must be a string")
         
-        # Validate image file exists
-        if not os.path.exists(self.image_path):
-            raise ValueError(f"Image file does not exist: {self.image_path}")
-        
-        if not os.path.isfile(self.image_path):
-            raise ValueError(f"Image path is not a file: {self.image_path}")
-        from .validators import validate_image_file
-        is_valid, error = validate_image_file(self.image_path)
-        if not is_valid:
-            raise ValueError(error)
+        from .download import check_url, is_url
+        if is_url(self.image_path):
+            # Downloaded (and then validated) when the daemon starts
+            check_url(self.image_path)
+        else:
+            # Validate image file exists
+            if not os.path.exists(self.image_path):
+                raise ValueError(f"Image file does not exist: {self.image_path}")
+
+            if not os.path.isfile(self.image_path):
+                raise ValueError(f"Image path is not a file: {self.image_path}")
+            from .validators import validate_image_file
+            is_valid, error = validate_image_file(self.image_path)
+            if not is_valid:
+                raise ValueError(error)
+
+        # Optional: cache_dir for downloaded images (default: $PIMOD_CACHE, then ~/.cache/tsflash)
+        self.cache_dir = config_dict.get('cache_dir')
+        if self.cache_dir is not None and not isinstance(self.cache_dir, str):
+            raise ValueError("cache_dir must be a string")
         
         # Optional: port (USB port to monitor)
         self.port = config_dict.get('port')
