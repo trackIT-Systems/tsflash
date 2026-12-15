@@ -25,6 +25,7 @@ from rich.progress import (
     TransferSpeedColumn,
 )
 
+from .bmap import BmapWriter
 from .image import (  # noqa: F401
     PIPELINE_BUFFERS,
     Image,
@@ -356,6 +357,16 @@ class _Prefetcher:
             buf.close()
 
 
+def _write_all(device_file, data, offset: int) -> None:
+    """Write all of `data`: unbuffered (raw) writes may be short."""
+    written = 0
+    while written < len(data):
+        n = device_file.write(data[written:])
+        if not n:
+            raise IOError(f"Short write at offset {offset + written} (device full or removed?)")
+        written += n
+
+
 def shared_progress_columns():
     """Columns of a rich Progress that flash_image(progress=...) can add its bar to."""
     return (TextColumn("{task.description}"), BarColumn(), TaskProgressColumn(),
@@ -449,6 +460,20 @@ def flash_image(image_source, target_device: str, block_size: str = '4M',
                 f"{target_device} ({device_size} bytes)"
             )
         
+        # Block map: write only the mapped ranges (checked against their checksums)
+        bmap = getattr(image, "bmap", None)
+        writer = None
+        if bmap is not None:
+            if bmap.block_size % sector_size:
+                logger.warning(f"Block map {bmap.path}: block size {bmap.block_size} is not a multiple of "
+                               f"the device's sector size {sector_size}, writing the whole image")
+            else:
+                writer = BmapWriter(bmap)
+                share = bmap.mapped_size / bmap.image_size * 100 if bmap.image_size else 0
+                logger.info(f"Block map {bmap.path}: writing {_format_size(bmap.mapped_size)} of "
+                            f"{_format_size(bmap.image_size)} ({share:.0f}%)")
+        total_to_write = bmap.mapped_size if writer is not None else file_size
+
         def percent_of(bytes_read, position):
             if file_size:
                 return bytes_read / file_size * 100
@@ -458,7 +483,8 @@ def flash_image(image_source, target_device: str, block_size: str = '4M',
         
         stream = image.open_stream(cancel_event=cancel_event)
         prefetcher = _Prefetcher(stream, chunk_size, percent_of)
-        bytes_written = 0
+        bytes_written = 0   # bytes written to the device (only the mapped ones with a block map)
+        bytes_read = 0      # bytes of the image passed
         log_interval = 5.0  # Log progress every 5 seconds in non-interactive mode
         start_time = time.monotonic()
         
@@ -483,7 +509,7 @@ def flash_image(image_source, target_device: str, block_size: str = '4M',
                 TimeRemainingColumn(),
                 console=Console(stderr=True),
             )
-            progress_task = progress.add_task(target_device, total=file_size)
+            progress_task = progress.add_task(target_device, total=total_to_write)
             progress.start()
         else:
             # Unknown size: the bar follows the compressed bytes read
@@ -526,39 +552,46 @@ def flash_image(image_source, target_device: str, block_size: str = '4M',
                 chunk = memoryview(buf)[:write_len]
                 
                 try:
-                    # Unbuffered (raw) writes may be short - loop until the
-                    # whole chunk has been written.
-                    chunk_written = 0
-                    while chunk_written < write_len:
-                        n = device_file.write(chunk[chunk_written:])
-                        if not n:
-                            raise IOError(
-                                f"Short write at offset {bytes_written + chunk_written} "
-                                f"(device full or removed?)"
-                            )
-                        chunk_written += n
+                    if writer is None:
+                        _write_all(device_file, chunk, bytes_read)
+                        # Progress counts image bytes, not sector padding
+                        bytes_written += data_len
+                    else:
+                        # Only the mapped parts, at their offset; the ranges are whole bmap
+                        # blocks, so whole sectors (the last one padded like the chunk)
+                        view = chunk[:data_len]
+                        try:
+                            segments = writer.segments(bytes_read, view)
+                        finally:
+                            view.release()   # else chunk.release() fails after a checksum error
+                        for start, end in segments:
+                            rel_start, rel_end = start - bytes_read, end - bytes_read
+                            rel_end += -rel_end % sector_size
+                            device_file.seek(start)
+                            _write_all(device_file, chunk[rel_start:rel_end], start)
+                            bytes_written += end - start
                 except PermissionError as e:
                     raise PermissionError(f"Permission denied writing to device: {e}") from e
+                except ImageReadError:
+                    raise
                 except IOError as e:
                     raise IOError(f"Error writing to device: {e}") from e
                 finally:
                     chunk.release()
                 prefetcher.release(buf)
-                
-                # Progress counts image bytes, not sector padding
-                bytes_written += data_len
+                bytes_read += data_len
                 
                 # Call progress callback if provided
                 if progress_callback:
                     try:
-                        progress_callback(bytes_written, file_size, percent)
+                        progress_callback(bytes_written, total_to_write, percent)
                     except Exception as e:
                         logger.debug(f"Error in progress callback: {e}")
                 
                 if progress is not None:
                     if progress is shared_progress:
                         speed = bytes_written / max(time.monotonic() - start_time, 1e-6)
-                        total_str = f" / {_format_size(file_size)}" if file_size is not None else ""
+                        total_str = f" / {_format_size(total_to_write)}" if total_to_write is not None else ""
                         progress.update(progress_task, completed=percent,
                                         detail=f"{_format_size(bytes_written)}{total_str} @ "
                                                f"{_format_size(speed)}/s")
@@ -572,17 +605,23 @@ def flash_image(image_source, target_device: str, block_size: str = '4M',
                     # Log progress periodically
                     current_time = time.time()
                     if (current_time - last_log_time) >= log_interval:
-                        total_str = f"{file_size / (1024*1024):.2f} MB" if file_size is not None else "?"
+                        total_str = (f"{total_to_write / (1024*1024):.2f} MB" if total_to_write is not None
+                                     else "?")
                         logger.info(
                             f"{target_device}: Progress: {bytes_written / (1024*1024):.2f} MB / "
                             f"{total_str} ({percent:.1f}%)"
                         )
                         last_log_time = current_time
             
-            if bytes_written == 0:
+            if bytes_read == 0:
                 raise ImageReadError("Image is empty")
-            if file_size is not None and bytes_written != file_size:
-                raise ImageReadError(f"Image ended after {bytes_written} of {file_size} bytes")
+            if file_size is not None and bytes_read != file_size:
+                raise ImageReadError(f"Image ended after {bytes_read} of {file_size} bytes")
+            if writer is not None:
+                if bytes_read != bmap.image_size:
+                    raise ImageReadError(f"Image has {bytes_read} bytes, its block map {bmap.path} "
+                                         f"{bmap.image_size}")
+                writer.check_complete()
             if file_size is None:
                 # Final update: the estimate from the compressed position stops short of 100%
                 if progress_callback:

@@ -347,6 +347,7 @@ class Image:
         self.decoder_memory = decoder_memory  # approximate memory per stream
         self._mapped = mapped
         self._data = data if data is not None else (mapped.mmap if mapped is not None else None)
+        self.bmap = None                      # Bmap of the image, if one was found (tsflash.bmap)
 
     @property
     def is_compressed(self) -> bool:
@@ -382,10 +383,11 @@ def _zip_member(path: str) -> zipfile.ZipInfo:
     return files[0]
 
 
-def open_image(path: str) -> Image:
+def open_image(path: str, bmap_path: Optional[str] = None) -> Image:
     """
     Open an image for flashing (raw images are memory-mapped, compressed ones
-    are only inspected here).
+    are only inspected here), with its block map: `bmap_path`, or IMAGE.bmap next
+    to it (see tsflash.bmap). A block map that can't be used is ignored with a warning.
 
     Raises:
         IOError: If the file cannot be read or is empty
@@ -399,7 +401,7 @@ def open_image(path: str) -> Image:
 
     if fmt == RAW:
         mapped = create_image_mmap(path)
-        return Image(path, RAW, len(mapped), len(mapped), mapped=mapped)
+        return _with_bmap(Image(path, RAW, len(mapped), len(mapped), mapped=mapped), bmap_path)
 
     size = None
     member = None
@@ -412,7 +414,34 @@ def open_image(path: str) -> Image:
         size, member = info.file_size, info.filename
     if size == 0:
         raise IOError(f"Image is empty: {path}")
-    return Image(path, fmt, size, compressed_size, zip_member=member, decoder_memory=decoder_memory)
+    return _with_bmap(Image(path, fmt, size, compressed_size, zip_member=member, decoder_memory=decoder_memory),
+                      bmap_path)
+
+
+def _with_bmap(image: Image, bmap_path: Optional[str]) -> Image:
+    """Attach the image's block map; refuse one that doesn't belong to the image."""
+    from .bmap import find_bmap, parse_bmap   # tsflash.bmap imports this module
+
+    path = bmap_path or find_bmap(image.path)
+    if path is None:
+        return image
+    try:
+        bmap = parse_bmap(path)
+    except ValueError as e:
+        if bmap_path:
+            image.close()
+            raise
+        logger.warning(f"Ignoring block map: {e}")
+        return image
+    if image.size is not None and bmap.image_size != image.size:
+        message = f"Block map {path} is for an image of {bmap.image_size} bytes, the image has {image.size}"
+        if bmap_path:
+            image.close()
+            raise ValueError(message)
+        logger.warning(f"Ignoring block map: {message}")
+        return image
+    image.bmap = bmap
+    return image
 
 
 def _format_mib(n: int) -> str:

@@ -191,7 +191,7 @@ def cmd_flash(args):
             else:
                 # Raw images are memory-mapped, compressed ones decompressed while writing
                 logger.debug(f"Opening image: {args.image_path}")
-                image = open_image(args.image_path)
+                image = open_image(args.image_path, bmap_path=getattr(args, 'bmap', None))
 
             flash_image(image, args.target, args.block_size,
                         non_interactive=bar is None, image_path=args.image_path, progress=bar)
@@ -351,6 +351,12 @@ def main():
     flash_parser.add_argument(
         'target',
         help='Path to the target block device (e.g., /dev/sda, /dev/mmcblk0)'
+    )
+    flash_parser.add_argument(
+        '--bmap',
+        metavar='FILE',
+        help='Block map (bmaptool create): write only its ranges. Default: IMAGE-PATH.bmap '
+             'next to the image, if there is one'
     )
     flash_parser.add_argument(
         '--block-size',

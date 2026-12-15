@@ -7,17 +7,18 @@ and this project uses [Semantic Versioning](https://semver.org/) (see "Versionin
 
 ## [Unreleased]
 
-### Fixed
-
-- Linux: the USB 2.0 and 3.0 halves of a hub (and of the root ports) are paired through the kernel's `peer` links and the buses' `speed`, instead of assuming odd bus numbers are USB 2.0. Hosts with other bus numbering, several controllers or USB 2.0-only controllers no longer list a port twice or merge unrelated hubs. Without peer links, the old rule is the fallback (#1)
-
 ### Added
 
+- Block maps (`.bmap` from `bmaptool create`): with `IMAGE.bmap` next to a local image (or `flash --bmap FILE`), only the mapped ranges are written, and each range's checksum is verified while writing. A map that doesn't match the image size is ignored with a warning (#5)
 - TUI: the image and port are saved to `.tsflash.yml` in the current directory when monitoring starts, and the next `tsflash tui` there without `IMAGE` / `--port` resumes monitoring with them, skipping the setup screen. Command-line arguments win field by field; a saved image or hub that is gone falls back to the setup screen with the rest preselected. `--setup` always shows the setup screen (#2)
 
 ### Changed
 
 - The version is set only in `pyproject.toml`; `tsflash.__version__` reads it from the installed package.
+
+### Fixed
+
+- Linux: the USB 2.0 and 3.0 halves of a hub (and of the root ports) are paired through the kernel's `peer` links and the buses' `speed`, instead of assuming odd bus numbers are USB 2.0. Hosts with other bus numbering, several controllers or USB 2.0-only controllers no longer list a port twice or merge unrelated hubs. Without peer links, the old rule is the fallback (#1)
 
 ## [0.7.0] - 2026-12-15
 
