@@ -1,0 +1,43 @@
+name: Tests (macOS)
+
+# macOS runners are scarce and often never pick up a job. A job that is never
+# acquired fails its workflow even with continue-on-error, so the macOS tests
+# live in their own workflow: they run when a runner is available, but never
+# turn the Tests workflow (and its badge) red or hold up a release.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest]
+        python: ["3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: ${{ matrix.python }}
+          activate-environment: true
+
+      - name: Install
+        run: uv pip install . --group test
+
+      - name: Test
+        run: python -m pytest -v

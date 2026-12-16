@@ -95,7 +95,7 @@ jobs:
       matrix:
         os: [ubuntu-latest]
         python: ["3.13", "3.14"]
-    steps: &test-steps
+    steps:
       - uses: actions/checkout@v5
 
       - uses: astral-sh/setup-uv@v6
@@ -108,17 +108,3 @@ jobs:
 
       - name: Test
         run: python -m pytest -v --cov=tsflash --cov-report=term-missing:skip-covered --cov-report=markdown-append:$GITHUB_STEP_SUMMARY
-
-  # macOS runners are scarce and often never pick up a job. The tests run there
-  # when a runner is available, but neither a failure nor a missing runner fails
-  # the workflow or holds up a release (release does not need this job).
-  test-macos:
-    name: ${{ matrix.os }} / Python ${{ matrix.python }} (optional)
-    runs-on: ${{ matrix.os }}
-    continue-on-error: true
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest]
-        python: ["3.13", "3.14"]
-    steps: *test-steps
