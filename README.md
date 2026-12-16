@@ -14,11 +14,11 @@ tsflash watches the ports of a USB hub and flashes every card or device that is 
 
 ## Installation
 
-tsflash needs Python 3.13 or newer (Raspberry Pi OS trixie ships 3.13). Booting Raspberry Pis without an SD card additionally needs [`rpiboot`](https://github.com/raspberrypi/usbboot) in `PATH`; flashing SD cards works without it. The examples install the latest release with [pipx](https://pipx.pypa.io/); replace `v0.8.1` with any [release](https://github.com/trackIT-Systems/tsflash/releases), or leave out `@v0.8.1` for the current `main`.
+Booting Raspberry Pis without an SD card needs [`rpiboot`](https://github.com/raspberrypi/usbboot) in `PATH`; flashing SD cards works without it.
 
 ### Linux
 
-On Raspberry Pi OS, Debian or Ubuntu:
+tsflash needs Python 3.13 or newer (Raspberry Pi OS trixie ships 3.13). The examples install the latest release with [pipx](https://pipx.pypa.io/); replace `v0.8.1` with any [release](https://github.com/trackIT-Systems/tsflash/releases), or leave out `@v0.8.1` for the current `main`. On Raspberry Pi OS, Debian or Ubuntu:
 
 ```bash
 sudo apt install pipx
@@ -30,16 +30,17 @@ On other distributions, build `rpiboot` from [source](https://github.com/raspber
 
 ### macOS
 
-With [Homebrew](https://brew.sh):
+With [Homebrew](https://brew.sh), from the [trackIT Systems tap](https://github.com/trackIT-Systems/homebrew-tap):
 
 ```bash
-brew install pipx rpiboot
-pipx install git+https://github.com/trackIT-Systems/tsflash@v0.8.1
+brew install trackIT-Systems/tap/tsflash
 ```
+
+This adds the tap and installs the latest release together with Python and `rpiboot`. `brew upgrade` picks up new releases.
 
 ### Running as root
 
-pipx installs into `~/.local/bin`, which `sudo` leaves out of `PATH`. Call tsflash by its full path:
+With Homebrew, `sudo tsflash tui` works as is. pipx installs into `~/.local/bin`, which `sudo` leaves out of `PATH`, so call a pipx install by its full path:
 
 ```bash
 sudo "$(command -v tsflash)" tui
@@ -47,9 +48,18 @@ sudo "$(command -v tsflash)" tui
 
 ### Updating and uninstalling
 
+With pipx (Linux):
+
 ```bash
 pipx install --force git+https://github.com/trackIT-Systems/tsflash@vX.Y.Z    # switch to another release
 pipx uninstall tsflash
+```
+
+With Homebrew (macOS):
+
+```bash
+brew upgrade tsflash
+brew uninstall tsflash
 ```
 
 Each release also has a wheel and an sdist attached, which pip and pipx install directly.
@@ -178,6 +188,11 @@ tsflash uses [Semantic Versioning](https://semver.org/). The public interface is
 Changes are recorded in [`CHANGELOG.md`](CHANGELOG.md) under `[Unreleased]`. To release:
 
 1. Set `version` in `pyproject.toml` (the only place; the code reads it from the installed package), move the `[Unreleased]` entries to a new version section in `CHANGELOG.md` and update the release in the [Installation](#installation) commands
-2. Commit, then tag the commit `vX.Y.Z` and push it with the tag (`git push --follow-tags`, or push the tag explicitly)
+2. Commit, then tag the commit `vX.Y.Z` and push it with the tag (`git push --follow-tags`, or push the tag explicitly). For a pushed `v*` tag, CI checks that it matches `version` in `pyproject.toml` and, once the tests pass, creates a GitHub release with the version's `CHANGELOG.md` section as notes and the sdist and wheel attached.
+3. Once the GitHub release exists, update the Homebrew formula in [trackIT-Systems/homebrew-tap](https://github.com/trackIT-Systems/homebrew-tap); Homebrew users only get the new version after this step:
 
-For a pushed `v*` tag, CI checks that it matches `version` in `pyproject.toml` and, once the tests pass, creates a GitHub release with the version's `CHANGELOG.md` section as notes and the sdist and wheel attached.
+   ```bash
+   brew bump-formula-pr --no-fork --version X.Y.Z trackIT-Systems/tap/tsflash
+   ```
+
+   This opens a pull request in the tap that updates the sdist URL, its checksum and the Python dependencies. Merge it once its CI passes.

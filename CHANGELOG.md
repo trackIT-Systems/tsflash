@@ -7,6 +7,10 @@ and this project uses [Semantic Versioning](https://semver.org/) (see "Versionin
 
 ## [Unreleased]
 
+### Added
+
+- macOS: install with `brew install trackIT-Systems/tap/tsflash` from the new [Homebrew tap](https://github.com/trackIT-Systems/homebrew-tap), which brings Python and `rpiboot` along and updates with `brew upgrade`. It replaces the pipx instructions for macOS (#8)
+
 ## [0.8.1] - 2026-12-15
 
 ### Fixed
