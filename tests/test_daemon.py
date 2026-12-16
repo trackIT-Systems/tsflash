@@ -50,7 +50,7 @@ def env(tmp_path, image_file, monkeypatch):
     FakeMonitor.instances = []
     images, handlers = [], {}
 
-    def make_image(path):
+    def make_image(path, use_bmap=True):
         images.append(FakeImage(path))
         return images[-1]
 
@@ -131,7 +131,7 @@ def test_invalid_config_fails(env, caplog):
 
 
 def test_unreadable_image_fails(env, monkeypatch, caplog):
-    def fail(path):
+    def fail(path, use_bmap=True):
         raise OSError("mmap failed")
 
     monkeypatch.setattr(daemon, "open_image", fail)
@@ -206,11 +206,11 @@ URL = "https://example.com/images/image.img"
 def test_opens_image_url(env, monkeypatch):
     calls = []
     monkeypatch.setattr(daemon, "open_url_image",
-                        lambda url, cache_dir, stream, progress:
-                        calls.append((url, cache_dir, stream)) or FakeImage("/cache/image.img"))
+                        lambda url, cache_dir, stream, progress, use_bmap:
+                        calls.append((url, cache_dir, stream, use_bmap)) or FakeImage("/cache/image.img"))
     env.image_file = URL
-    assert daemon.run_daemon(env.write_config(cache_dir="/data/cache", stream="false")) == 0
-    assert calls == [(URL, "/data/cache", False)]
+    assert daemon.run_daemon(env.write_config(cache_dir="/data/cache", stream="false", bmap="false")) == 0
+    assert calls == [(URL, "/data/cache", False, False)]
     assert env.monitor.image.path == "/cache/image.img"
 
 

@@ -489,7 +489,10 @@ def flash_image(image_source, target_device: str, block_size: str = '4M',
         start_time = time.monotonic()
         
         if non_interactive:
-            if file_size is not None:
+            if writer is not None:
+                logger.info(f"Writing {total_to_write} mapped bytes ({total_to_write / (1024*1024):.2f} MB) "
+                            f"of {file_size} to {target_device}")
+            elif file_size is not None:
                 logger.info(f"Writing {file_size} bytes ({file_size / (1024*1024):.2f} MB) to {target_device}")
             else:
                 logger.info(f"Writing image of unknown size to {target_device}")

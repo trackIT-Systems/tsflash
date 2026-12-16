@@ -74,7 +74,7 @@ All commands that write to devices need root (see [Running as root](#running-as-
 
 `IMAGE` can also be an `https://` URL, e.g. a release asset (`https://github.com/trackIT-Systems/tsOS-base/releases/download/<tag>/<file>.zip`). It is downloaded once into a cache; a file already in the cache is used without network access, like a local file.
 
-An image that is not cached yet is flashed **while it downloads**: devices are written as soon as the first bytes arrive, so flashing takes about as long as the download or the writing, whichever is slower, not both. Every device reads the same download, and a device connected later continues from the cache. A device is only reported `COMPLETED` once the whole download has been verified (size and SHA-256, see below); if the download fails or does not match, every device written from it is `FAILED`, like after an aborted flash. Network errors are retried up to five times, resuming the download, while the devices wait. `--no-stream` (daemon: `stream: false`) downloads the image completely before flashing instead. Streaming works for raw images, `.xz`, `.gz`, `.bz2`, and zip archives whose image is their first member (as in tsOS releases); other zip archives are downloaded first.
+An image that is not cached yet is flashed **while it downloads**: devices are written as soon as the first bytes arrive, so flashing takes about as long as the download or the writing, whichever is slower, not both. Every device reads the same download, and a device connected later continues from the cache. A device is only reported `COMPLETED` once the whole download has been verified (size and SHA-256, see below); if the download fails or does not match, every device written from it is `FAILED`, like after an aborted flash. Network errors are retried up to five times, resuming the download, while the devices wait. `--no-stream` (daemon: `stream: false`) downloads the image completely before flashing instead. Streaming works for raw images, `.xz`, `.gz`, `.bz2`, and zip archives whose image is their first member, or follows a block map (as in tsOS releases); other zip archives are downloaded first.
 
 - **Cache location:** `--cache-dir` (daemon: `cache_dir`), else `PIMOD_CACHE`, else `~/.cache/tsflash`. Under `sudo`, `~` is the invoking user's home, and downloaded files belong to that user.
 - **Layout:** like pimod's download cache, `<cache>/<host>/<URL path>`. With the cache set to pimod's (`~/.cache/pimod`, mounted as `PIMOD_CACHE` by the tsOS repositories' docker-compose files), images a local tsOS build has downloaded are reused, and images downloaded for flashing serve later builds.
@@ -83,7 +83,15 @@ An image that is not cached yet is flashed **while it downloads**: devices are w
 
 #### Block maps
 
-With a block map (`.bmap`, written by `bmaptool create`), only the blocks of the image that hold data are written; free space in the image's file systems is skipped, as its content on the card doesn't matter. The map is picked up automatically as `IMAGE.bmap` next to the image (for a compressed `x.img.xz` also `x.img.bmap`), or given with `flash --bmap FILE`. The whole image is still read and decompressed; only writes are skipped. Each range's checksum (SHA-256 in format 2.x, SHA-1 in 1.x) is checked while writing, and a mismatch marks the device `FAILED`. A map whose `ImageSize` doesn't match the image is ignored with a warning (refused with `--bmap`). Progress counts the mapped bytes. Block maps are only used for local images, not for URLs.
+With a block map (`.bmap`, written by `bmaptool create`), only the blocks of the image that hold data are written; free space in the image's file systems is skipped, as its content on the card doesn't matter. The whole image is still read and decompressed; only writes are skipped. Each range's checksum (SHA-256 in format 2.x, SHA-1 in 1.x) is checked while writing, and a mismatch marks the device `FAILED`. A map whose `ImageSize` doesn't match the image is ignored with a warning (refused with `--bmap`). Progress counts the mapped bytes. `--no-bmap` (daemon: `bmap: false`) writes the whole image.
+
+The map is used from the first of these places that has one:
+
+1. `flash --bmap FILE`.
+2. Inside a zip archive, next to its image: `x.zip` may hold one `.img`/`.iso` and one `.bmap`.
+3. Next to the image: `IMAGE.bmap`; for a compressed `x.img.xz` also `x.img.bmap`, for `x.zip` also the map of the image inside it, e.g. `x.img.bmap` (as tsOS releases publish it).
+
+For an image URL that is not cached yet, tsflash first looks for a map next to it online (`x.zip.bmap`, `x.img.bmap`, `x.iso.bmap` for `x.zip`; `x.img.xz.bmap`, `x.img.bmap` for `x.img.xz`) and downloads it into the cache, next to the image. A missing map is no error, the image is then written whole. Only public URLs are looked up, a private GitHub repository's map is not found. An image that is already cached uses the map in the cache, without network access. While a zip archive is flashed as it downloads, a map inside it is only used if it comes before the image in the archive; one after the image is used once the archive is cached.
 
 To make one: zero the free space of the image's file systems (e.g. `zerofree`, or `fstrim` on a loop device), keep the image sparse and run `bmaptool create image.img > image.img.bmap`. Without a map, tsflash cannot know which zeros matter, so it writes everything.
 
@@ -94,7 +102,7 @@ When several devices are flashed at once, each decompresses the image on its own
 ### TUI
 
 ```bash
-sudo tsflash tui [IMAGE] [--port 1-2] [--setup] [--block-size 4M] [--stable-delay 3] [--cache-dir DIR] [--no-stream]
+sudo tsflash tui [IMAGE] [--port 1-2] [--setup] [--block-size 4M] [--stable-delay 3] [--cache-dir DIR] [--no-stream] [--no-bmap]
 ```
 
 Without `IMAGE`, the TUI starts with a setup screen for the image and the USB port tree. The image comes from one of three sources, switched with Tab or ←/→ (or `d`, `c`, `u`):
@@ -133,6 +141,7 @@ Same behaviour as the TUI, without a user interface. Settings are read from `/bo
 | `image_path` | required | Image to flash (`.img`, `.iso`, or compressed: `.img.xz`, `.img.gz`, `.img.bz2`, `.zip`), or an `https://` URL to download it from; see [Images](#images) |
 | `cache_dir` | `PIMOD_CACHE`, else `~/.cache/tsflash` | Directory for downloaded images |
 | `stream` | `true` | Flash an image URL while it downloads; `false` downloads it completely first |
+| `bmap` | `true` | Write only the blocks a block map (`.bmap`) of the image lists; `false` writes the whole image |
 | `port` | default hub | USB hub port to monitor, e.g. `1-2` |
 | `block_size` | `4M` | Write block size, e.g. `1M`, `512K` |
 | `stable_delay` | `3` | Seconds to wait after a device appears |
@@ -143,7 +152,7 @@ Same behaviour as the TUI, without a user interface. Settings are read from `/bo
 ### Other commands
 
 ```bash
-sudo tsflash flash IMAGE DEVICE [--block-size 4M] [--cache-dir DIR] [--no-stream] [--non-interactive]   # flash one device
+sudo tsflash flash IMAGE DEVICE [--block-size 4M] [--cache-dir DIR] [--no-stream] [--bmap FILE | --no-bmap] [--non-interactive]   # flash one device
 tsflash usb [--all | --port 1-2] [--json]                                                               # list hub ports and devices
 sudo tsflash rpiboot [-p 1-2.3]                                                                         # boot a Pi into mass storage mode
 ```

@@ -56,8 +56,9 @@ class Server:
     """Serves DATA at the download URLs and a release JSON at the API URL; records requests."""
 
     def __init__(self, data=DATA, digest=f"sha256:{SHA256}", size=None, ranges=True,
-                 content_length=True, fail_after=None):
+                 content_length=True, fail_after=None, bmaps=None):
         self.data = data
+        self.bmaps = bmaps or {}     # file name -> content of block maps served next to the image
         self.digest = digest
         self.size = len(data) if size is None else size
         self.ranges = ranges
@@ -73,6 +74,11 @@ class Server:
                                   {"name": "tsOS-base-arm64-2026.12.2.zip", "size": self.size,
                                    "digest": self.digest, "url": ASSET_URL}]}
             return Response(json.dumps(release).encode())
+        if url.endswith(".bmap"):
+            name = url.rsplit("/", 1)[-1]
+            if name not in self.bmaps:
+                raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+            return Response(self.bmaps[name])
         start = 0
         range_header = request.get_header("Range")
         if range_header and self.ranges:
@@ -85,7 +91,7 @@ class Server:
         return Response(body, 206 if start else 200, headers, fail_after)
 
     def downloads(self):
-        return [r for r in self.requests if r.full_url != API_URL]
+        return [r for r in self.requests if r.full_url != API_URL and not r.full_url.endswith(".bmap")]
 
 
 @pytest.fixture(autouse=True)

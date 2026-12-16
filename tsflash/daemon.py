@@ -95,9 +95,10 @@ def run_daemon(config_path: Optional[str] = None, log_level: Optional[str] = Non
         try:
             if is_url(config.image_path):
                 image = open_url_image(config.image_path, config.cache_dir, stream=config.stream,
+                                       use_bmap=config.bmap,
                                        progress=LogProgress())
             else:
-                image = open_image(config.image_path)
+                image = open_image(config.image_path, use_bmap=config.bmap)
         except (IOError, ValueError) as e:
             logger.error(f"Could not open image: {e}")
             return 1

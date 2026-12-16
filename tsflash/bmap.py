@@ -7,6 +7,10 @@ checksum as it passes. Skipping zero blocks without a map would be unsafe: some 
 and an erased card may read back as 0xFF.
 
 Formats 1.x (SHA-1, attribute `sha1`) and 2.x (`ChecksumType`, attribute `chksum`) are read.
+
+Where a map comes from (see image.open_image): `--bmap FILE`, else a `.bmap` inside a zip archive
+next to its image, else a file next to the image (find_bmap). For an image URL, the maps that may
+lie next to it (bmap_names) are downloaded into the cache with it (download.fetch_bmap).
 """
 
 import hashlib
@@ -38,10 +42,16 @@ class Bmap:
         return sum(r.end - r.start for r in self.ranges)
 
 
-def parse_bmap(path: str) -> Bmap:
-    """Read a block map. Raises ValueError for anything that isn't a usable bmap."""
+BMAP_SUFFIX = ".bmap"
+# A block map is a few KB per GB of image; anything much larger is not one
+MAX_BMAP_SIZE = 16 * 1024 * 1024
+
+
+def parse_bmap(path: str, data: Optional[bytes] = None) -> Bmap:
+    """Read a block map from `path`, or from `data` (then `path` only names it in messages).
+    Raises ValueError for anything that isn't a usable bmap."""
     try:
-        root = ElementTree.parse(path).getroot()
+        root = ElementTree.fromstring(data) if data is not None else ElementTree.parse(path).getroot()
     except (OSError, ElementTree.ParseError) as e:
         raise ValueError(f"Cannot read block map {path}: {e}") from e
     if root.tag != "bmap":
@@ -86,13 +96,29 @@ def parse_bmap(path: str) -> Bmap:
     return Bmap(path, image_size, block_size, ranges, checksum_type)
 
 
-def find_bmap(image_path: str) -> Optional[str]:
+def find_bmap(image_path: str, zip_member: Optional[str] = None) -> Optional[str]:
     """The block map next to an image: IMAGE.bmap, or for a compressed image (x.img.xz) also
-    x.img.bmap, as bmaptool writes it for the uncompressed image."""
+    x.img.bmap, as bmaptool writes it for the uncompressed image. For a zip archive also the map
+    of the image it contains (x.img.bmap next to x.zip, as tsOS releases publish it)."""
     candidates = [image_path + ".bmap"]
     if suffix_format(image_path):
         candidates.append(os.path.splitext(image_path)[0] + ".bmap")
+    if zip_member:
+        candidates.append(os.path.join(os.path.dirname(image_path), os.path.basename(zip_member) + ".bmap"))
     return next((c for c in candidates if os.path.isfile(c)), None)
+
+
+def bmap_names(image_name: str) -> List[str]:
+    """File names a block map for the image `image_name` may have next to it, best first:
+    x.img.bmap for x.img, x.img.xz.bmap and x.img.bmap for x.img.xz, and for x.zip (whose
+    image's name is only known from inside the archive) x.zip.bmap, x.img.bmap and x.iso.bmap."""
+    names = [image_name + BMAP_SUFFIX]
+    stem, ext = os.path.splitext(image_name)
+    if ext.lower() == ".zip":
+        names += [stem + ".img" + BMAP_SUFFIX, stem + ".iso" + BMAP_SUFFIX]
+    elif suffix_format(image_name) and ext.lower() not in (".img", ".iso"):
+        names.append(stem + BMAP_SUFFIX)
+    return names
 
 
 @dataclass

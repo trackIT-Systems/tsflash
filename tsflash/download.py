@@ -547,6 +547,64 @@ def fetch(url: str, cache_dir: str, progress: Optional[Progress] = None) -> str:
     return download.run()
 
 
+def fetch_bmap(url: str, cache_dir: str) -> Optional[str]:
+    """
+    Download the block map of the image at `url` into the cache, next to the
+    image: the first of tsflash.bmap.bmap_names that exists online (e.g.
+    x.img.bmap for x.zip). Returns its cached path, or None if there is none.
+
+    A block map is optional: missing ones (HTTP 404) are skipped quietly, and
+    any other problem only logs a warning; the image is then written whole.
+    Only public URLs are tried (no GitHub token).
+    """
+    from .bmap import MAX_BMAP_SIZE, bmap_names, parse_bmap
+
+    directory, image_name = os.path.split(cache_path(url, cache_dir))
+    base = url.rsplit("/", 1)[0]
+    names = bmap_names(image_name)
+    for name in names:
+        if os.path.isfile(os.path.join(directory, name)):
+            return os.path.join(directory, name)
+    for name in names:
+        bmap_url = f"{base}/{name}"
+        try:
+            with _open(_request(bmap_url)) as response:
+                data = response.read(MAX_BMAP_SIZE + 1)
+        except urllib.error.HTTPError as e:
+            if e.code in (403, 404, 410):
+                continue
+            logger.warning(f"Cannot download block map ({_http_error(bmap_url, e)}), writing the whole image")
+            return None
+        except (OSError, ValueError) as e:
+            logger.warning(f"Cannot download block map ({_http_error(bmap_url, e)}), writing the whole image")
+            return None
+        if len(data) > MAX_BMAP_SIZE:
+            logger.warning(f"Ignoring block map {bmap_url}: larger than {MAX_BMAP_SIZE} bytes")
+            return None
+        path = os.path.join(directory, name)
+        try:
+            parse_bmap(bmap_url, data)
+        except ValueError as e:
+            logger.warning(f"Ignoring block map: {e}")
+            return None
+        try:
+            created = _created_dirs(directory)
+            os.makedirs(directory, exist_ok=True)
+            _chown_to_sudo_user(created)
+            part = part_path(path)
+            with open(part, "wb") as f:
+                f.write(data)
+            _chown_to_sudo_user([part])
+            os.replace(part, path)
+        except OSError as e:
+            logger.warning(f"Cannot write block map to the cache: {e}")
+            return None
+        logger.info(f"Downloaded block map {bmap_url}")
+        return path
+    logger.debug(f"No block map next to {url}")
+    return None
+
+
 # ---------------------------------------------------------------- progress
 
 class LogProgress:

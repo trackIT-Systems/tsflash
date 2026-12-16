@@ -371,27 +371,46 @@ class Image:
         return cls(path, RAW, len(source), len(source), data=source)
 
 
-def _zip_member(path: str) -> zipfile.ZipInfo:
+_BMAP_MEMBER_SUFFIX = ".bmap"
+_MAX_BMAP_MEMBER = 16 * 1024 * 1024    # as tsflash.bmap.MAX_BMAP_SIZE
+ONE_IMAGE = "Zip archive must contain exactly one .img or .iso file, and at most one .bmap block map"
+
+
+def _zip_members(path: str, read_bmap: bool = True):
+    """The image member of a zip archive, and its block map member as (label, data) or None.
+
+    Raises:
+        IOError: If the archive or its block map cannot be read
+        ValueError: Unless the archive holds exactly one image and at most one .bmap
+    """
     try:
         with zipfile.ZipFile(path) as archive:
             files = [info for info in archive.infolist() if not info.is_dir()]
-    except zipfile.BadZipFile as e:
+            images = [f for f in files if f.filename.lower().endswith(_RAW_MEMBER_SUFFIXES)]
+            bmaps = [f for f in files if f.filename.lower().endswith(_BMAP_MEMBER_SUFFIX)]
+            if len(images) != 1 or len(bmaps) > 1 or len(images) + len(bmaps) != len(files):
+                names = ", ".join(info.filename for info in files) or "nothing"
+                raise ValueError(f"{ONE_IMAGE}, found: {names}")
+            bmap = None
+            if bmaps and read_bmap:
+                if bmaps[0].file_size > _MAX_BMAP_MEMBER:
+                    logger.warning(f"Ignoring block map {bmaps[0].filename} in {path}: too large")
+                else:
+                    bmap = (f"{path}:{bmaps[0].filename}", archive.read(bmaps[0]))
+    except (zipfile.BadZipFile, zlib.error) as e:
         raise IOError(f"Not a valid zip archive: {path} ({e})") from e
-    if len(files) != 1 or not files[0].filename.lower().endswith(_RAW_MEMBER_SUFFIXES):
-        names = ", ".join(info.filename for info in files) or "nothing"
-        raise ValueError(f"Zip archive must contain exactly one .img or .iso file, found: {names}")
-    return files[0]
+    return images[0], bmap
 
 
-def open_image(path: str, bmap_path: Optional[str] = None) -> Image:
+def open_image(path: str, bmap_path: Optional[str] = None, use_bmap: bool = True) -> Image:
     """
     Open an image for flashing (raw images are memory-mapped, compressed ones
-    are only inspected here), with its block map: `bmap_path`, or IMAGE.bmap next
-    to it (see tsflash.bmap). A block map that can't be used is ignored with a warning.
+    are only inspected here), with its block map (see attach_bmap). Without
+    `use_bmap`, the whole image is written.
 
     Raises:
         IOError: If the file cannot be read or is empty
-        ValueError: If a zip archive does not contain exactly one image
+        ValueError: If a zip archive does not contain exactly one image (and at most one block map)
     """
     try:
         fmt = detect_format(path)
@@ -401,32 +420,45 @@ def open_image(path: str, bmap_path: Optional[str] = None) -> Image:
 
     if fmt == RAW:
         mapped = create_image_mmap(path)
-        return _with_bmap(Image(path, RAW, len(mapped), len(mapped), mapped=mapped), bmap_path)
+        image = Image(path, RAW, len(mapped), len(mapped), mapped=mapped)
+        return attach_bmap(image, bmap_path) if use_bmap else image
 
     size = None
     member = None
+    embedded = None
     decoder_memory = _DECODER_MEMORY[fmt]
     if fmt == XZ:
         size, dict_size = xz_info(path)
         decoder_memory = dict_size or decoder_memory
     elif fmt == ZIP:
-        info = _zip_member(path)
+        info, embedded = _zip_members(path, read_bmap=use_bmap and not bmap_path)
         size, member = info.file_size, info.filename
     if size == 0:
         raise IOError(f"Image is empty: {path}")
-    return _with_bmap(Image(path, fmt, size, compressed_size, zip_member=member, decoder_memory=decoder_memory),
-                      bmap_path)
+    image = Image(path, fmt, size, compressed_size, zip_member=member, decoder_memory=decoder_memory)
+    return attach_bmap(image, bmap_path, embedded) if use_bmap else image
 
 
-def _with_bmap(image: Image, bmap_path: Optional[str]) -> Image:
-    """Attach the image's block map; refuse one that doesn't belong to the image."""
+def attach_bmap(image: Image, bmap_path: Optional[str] = None, embedded=None) -> Image:
+    """
+    Attach the image's block map: `bmap_path`, else `embedded` (label, data) from
+    inside its zip archive, else IMAGE.bmap next to it (see tsflash.bmap.find_bmap).
+    A map that can't be used or doesn't fit the image is ignored with a warning;
+    one given as `bmap_path` is refused (ValueError, and the image is closed).
+    """
     from .bmap import find_bmap, parse_bmap  # tsflash.bmap imports this module
 
-    path = bmap_path or find_bmap(image.path)
+    data = None
+    if bmap_path:
+        path = bmap_path
+    elif embedded is not None:
+        path, data = embedded
+    else:
+        path = find_bmap(image.path, image.zip_member) if image.path else None
     if path is None:
         return image
     try:
-        bmap = parse_bmap(path)
+        bmap = parse_bmap(path, data)
     except ValueError as e:
         if bmap_path:
             image.close()

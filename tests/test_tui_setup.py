@@ -375,7 +375,7 @@ def patched(self, *a, **k):
     init(self, *a, **k)
 monitor.PortMonitor.__init__ = patched
 if len(sys.argv) > 2:   # a URL "downloads" the local image given as second argument
-    tui.open_url_image = lambda url, cache_dir, stream, progress=None: tui.open_image(sys.argv[2])
+    tui.open_url_image = lambda url, cache_dir, stream, progress=None, use_bmap=True: tui.open_image(sys.argv[2])
 sys.exit(tui.run_tui(None, directory=sys.argv[1]))
 """
 

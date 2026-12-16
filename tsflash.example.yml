@@ -15,6 +15,11 @@ image_path: /data/tsupdate/tsOS-base-arm64-2025.12.6.img
 # COMPLETED once the whole download is verified. false downloads it first.
 # stream: true
 
+# Write only the blocks the image's block map (.bmap) lists: the map inside its
+# zip archive, next to the image, or next to its URL (default: true). false
+# writes the whole image.
+# bmap: true
+
 # USB port to monitor (optional - auto-detects first hub if not specified)
 # Examples: "1-2", "1-2.3"
 # port: 1-2

@@ -10,6 +10,14 @@ and this project uses [Semantic Versioning](https://semver.org/) (see "Versionin
 ### Added
 
 - macOS: install with `brew install trackIT-Systems/tap/tsflash` from the new [Homebrew tap](https://github.com/trackIT-Systems/homebrew-tap), which brings Python and `rpiboot` along and updates with `brew upgrade`. It replaces the pipx instructions for macOS (#8)
+- Block maps for image URLs: before an image that is not cached yet is downloaded, the block map next to it online (e.g. `x.img.bmap` next to `x.zip`, as tsOS releases publish it) is downloaded into the cache. A cached image uses the map in the cache, without network access
+- Block maps inside zip archives: a zip may hold one image and one `.bmap`. While flashing during the download, a map before the image is used
+- `--no-bmap` for `flash` and `tui`, and `bmap: false` in the daemon configuration, write the whole image
+
+### Fixed
+
+- A `.zip` image now finds the block map of the image inside it (`x.img.bmap` next to `x.zip`, as tsOS releases publish it), not only `x.zip.bmap`
+- With a block map, the log says how many mapped bytes are written instead of the full image size
 
 ## [0.8.1] - 2026-12-15
 

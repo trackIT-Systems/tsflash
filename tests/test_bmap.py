@@ -136,3 +136,104 @@ def test_without_a_map_the_whole_image_is_written(tmp_path, image_file, mapped_i
     target.write_bytes(b"\xff" * (image_file.stat().st_size + BLOCK))
     flash_image(mapped_image, str(target), "64K", non_interactive=True)
     assert target.read_bytes()[:image_file.stat().st_size] == image_file.read_bytes()
+
+
+def test_a_zip_uses_the_map_of_the_image_it_contains(tmp_path, image_file):
+    # tsOS releases publish x.zip (containing x.img) next to x.img.bmap
+    data = image_file.read_bytes()
+    archive = compress(image_file, "zip", tmp_path, member="release.img")
+    write_bmap(tmp_path / "release.img.bmap", data, RANGES)
+    assert find_bmap(str(archive), "release.img") == str(tmp_path / "release.img.bmap")
+    image = open_image(str(archive))
+    image._original = data
+    try:
+        assert image.bmap is not None and image.bmap.path == str(tmp_path / "release.img.bmap")
+        written = flash_with(image, tmp_path)
+    finally:
+        image.close()
+    assert written[:len(data)] == expected(data, RANGES)[:len(data)]
+
+
+def _zip_with_bmap(tmp_path, data, bmap_text, bmap_first=False, name="release"):
+    """x.zip holding x.img and x.img.bmap, in either order."""
+    import zipfile
+    archive = tmp_path / f"{name}.zip"
+    members = [(f"{name}.img", data), (f"{name}.img.bmap", bmap_text)]
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
+        for member, content in (reversed(members) if bmap_first else members):
+            z.writestr(member, content)
+    return archive
+
+
+@pytest.mark.parametrize("bmap_first", [False, True])
+def test_a_zip_uses_the_map_inside_it(tmp_path, image_file, bmap_first):
+    data = image_file.read_bytes()
+    bmap_text = write_bmap(tmp_path / "map.bmap", data, RANGES).read_text()
+    archive = _zip_with_bmap(tmp_path, data, bmap_text, bmap_first)
+    image = open_image(str(archive))
+    image._original = data
+    try:
+        assert image.bmap is not None and image.bmap.path == f"{archive}:release.img.bmap"
+        written = flash_with(image, tmp_path)
+    finally:
+        image.close()
+    assert written[:len(data)] == expected(data, RANGES)[:len(data)]
+
+
+def test_the_map_inside_a_zip_comes_before_one_next_to_it(tmp_path, image_file):
+    data = image_file.read_bytes()
+    archive = _zip_with_bmap(tmp_path, data, write_bmap(tmp_path / "map.bmap", data, RANGES).read_text())
+    write_bmap(tmp_path / "release.img.bmap", data, [(0, 0)])
+    image = open_image(str(archive))
+    assert image.bmap.path.endswith(".zip:release.img.bmap")
+    image.close()
+    # --bmap comes before both
+    image = open_image(str(archive), bmap_path=str(tmp_path / "release.img.bmap"))
+    assert image.bmap.path == str(tmp_path / "release.img.bmap")
+    image.close()
+
+
+def test_a_broken_map_inside_a_zip_is_ignored(tmp_path, image_file, caplog):
+    archive = _zip_with_bmap(tmp_path, image_file.read_bytes(), "not a block map")
+    image = open_image(str(archive))
+    assert image.bmap is None and "Ignoring block map" in caplog.text
+    image.close()
+
+
+@pytest.mark.parametrize("members", [
+    ["a.img", "b.img"],
+    ["a.img", "a.img.bmap", "b.img.bmap"],
+    ["a.img", "readme.txt"],
+    ["a.img.bmap"],
+])
+def test_a_zip_holds_one_image_and_at_most_one_map(tmp_path, members):
+    import zipfile
+    archive = tmp_path / "x.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        for member in members:
+            z.writestr(member, b"x" * 4096)
+    with pytest.raises(ValueError, match="exactly one .img or .iso file"):
+        open_image(str(archive))
+
+
+def test_no_bmap_writes_the_whole_image(tmp_path, image_file):
+    data = image_file.read_bytes()
+    write_bmap(tmp_path / "image.img.bmap", data, RANGES)
+    image = open_image(str(image_file), use_bmap=False)
+    assert image.bmap is None
+    image.close()
+    archive = _zip_with_bmap(tmp_path, data, (tmp_path / "image.img.bmap").read_text())
+    image = open_image(str(archive), use_bmap=False)
+    assert image.bmap is None
+    image.close()
+
+
+@pytest.mark.parametrize(("name", "names"), [
+    ("x.img", ["x.img.bmap"]),
+    ("x.img.xz", ["x.img.xz.bmap", "x.img.bmap"]),
+    ("x.iso.gz", ["x.iso.gz.bmap", "x.iso.bmap"]),
+    ("x.zip", ["x.zip.bmap", "x.img.bmap", "x.iso.bmap"]),
+])
+def test_bmap_names(name, names):
+    from tsflash.bmap import bmap_names
+    assert bmap_names(name) == names

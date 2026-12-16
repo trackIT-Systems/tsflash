@@ -150,6 +150,10 @@ def cmd_flash(args):
     logger = logging.getLogger(__name__)
     url = is_url(args.image_path)
 
+    if getattr(args, 'bmap', None) and not getattr(args, 'bmap_enabled', True):
+        logger.error("--bmap and --no-bmap cannot be used together")
+        return 1
+
     if not url:
         logger.debug(f"Validating image file: {args.image_path}")
         is_valid, error_msg = validate_image_file(args.image_path)
@@ -187,11 +191,13 @@ def cmd_flash(args):
                 progress = (_download_bar(bar, args.image_path.rsplit("/", 1)[-1]) if bar is not None
                             else LogProgress())
                 image = open_url_image(args.image_path, getattr(args, 'cache_dir', None),
-                                       stream=getattr(args, 'stream', True), progress=progress)
+                                       stream=getattr(args, 'stream', True), progress=progress,
+                                       use_bmap=getattr(args, 'bmap_enabled', True))
             else:
                 # Raw images are memory-mapped, compressed ones decompressed while writing
                 logger.debug(f"Opening image: {args.image_path}")
-                image = open_image(args.image_path, bmap_path=getattr(args, 'bmap', None))
+                image = open_image(args.image_path, bmap_path=getattr(args, 'bmap', None),
+                                   use_bmap=getattr(args, 'bmap_enabled', True))
 
             flash_image(image, args.target, args.block_size,
                         non_interactive=bar is None, image_path=args.image_path, progress=bar)
@@ -306,6 +312,7 @@ def cmd_tui(args):
         log_level=log_level,
         cache_dir=getattr(args, 'cache_dir', None),
         stream=getattr(args, 'stream', True),
+        bmap=getattr(args, 'bmap_enabled', True),
         resume=not getattr(args, 'setup', False),
     )
 
@@ -374,6 +381,13 @@ def main():
         dest='stream',
         action='store_false',
         help='Download a URL image completely before flashing (default: flash while it downloads)'
+    )
+    flash_parser.add_argument(
+        '--no-bmap',
+        dest='bmap_enabled',
+        action='store_false',
+        help='Write the whole image, ignoring any block map (.bmap) next to it, inside its zip '
+             'archive or next to its URL'
     )
     flash_parser.add_argument(
         '--non-interactive',
@@ -470,7 +484,14 @@ def main():
         action='store_false',
         help='Download a URL image completely before flashing (default: flash while it downloads)'
     )
-    
+    tui_parser.add_argument(
+        '--no-bmap',
+        dest='bmap_enabled',
+        action='store_false',
+        help='Write the whole image, ignoring any block map (.bmap) next to it, inside its zip '
+             'archive or next to its URL'
+    )
+
     # Parse arguments
     args = parser.parse_args()
     

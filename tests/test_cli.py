@@ -44,8 +44,8 @@ def test_flash_opens_url_after_checking_the_target(image_file, monkeypatch):
     opened, flashed = [], []
     image = cli.open_image(str(image_file))
 
-    def fake_open_url_image(url, cache_dir, stream, progress):
-        opened.append((url, cache_dir, stream))
+    def fake_open_url_image(url, cache_dir, stream, progress, use_bmap):
+        opened.append((url, cache_dir, stream, use_bmap))
         return image
 
     monkeypatch.setattr(cli, "open_url_image", fake_open_url_image)
@@ -54,7 +54,7 @@ def test_flash_opens_url_after_checking_the_target(image_file, monkeypatch):
     args.cache_dir, args.stream = "/cache", False
 
     assert cli.cmd_flash(args) == 0
-    assert opened == [("https://example.com/image.img", "/cache", False)]
+    assert opened == [("https://example.com/image.img", "/cache", False, True)]
     assert flashed == [str(image_file)]
 
 
@@ -84,6 +84,23 @@ def test_main_passes_stream_option(monkeypatch, dispatched, argv, stream):
     assert dispatched[1][1].stream is stream
     run_main(monkeypatch, "tui", *argv)
     assert dispatched[-1][1].stream is stream
+
+
+
+@pytest.mark.parametrize(("argv", "enabled"), [([], True), (["--no-bmap"], False)])
+def test_main_passes_bmap_option(monkeypatch, dispatched, argv, enabled):
+    run_main(monkeypatch, "flash", "https://x/a.img", "/dev/sda", *argv)
+    assert dispatched[1][1].bmap_enabled is enabled
+    run_main(monkeypatch, "tui", *argv)
+    assert dispatched[-1][1].bmap_enabled is enabled
+
+
+def test_flash_refuses_bmap_together_with_no_bmap(image_file, monkeypatch, caplog):
+    monkeypatch.setattr(cli, "flash_image", lambda *a, **k: pytest.fail("must not flash"))
+    args = _flash_args(image_file, "/dev/sda")
+    args.bmap, args.bmap_enabled = "x.bmap", False
+    assert cli.cmd_flash(args) == 1
+    assert "cannot be used together" in caplog.text
 
 
 def test_flash_allows_other_disk(image_file, monkeypatch):
@@ -371,11 +388,11 @@ def test_tui_passes_options(monkeypatch, verbose, quiet, level):
     monkeypatch.setattr(cli, "check_devmon_and_exit", lambda: 0)
     monkeypatch.setattr(cli, "run_tui", lambda **kwargs: calls.append(kwargs) or 0)
     args = _flags(verbose, quiet, image_path="a.img", port="1-2", block_size="1M", stable_delay=0.5,
-                  cache_dir="/cache", stream=True)
+                  cache_dir="/cache", stream=True, bmap_enabled=False)
     assert cli.cmd_tui(args) == 0
     assert calls == [{"image_path": "a.img", "port": "1-2", "block_size": "1M",
                       "stable_delay": 0.5, "log_level": level, "cache_dir": "/cache", "stream": True,
-                      "resume": True}]
+                      "bmap": False, "resume": True}]
 
 
 def test_tui_setup_flag_turns_resuming_off(monkeypatch):

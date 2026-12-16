@@ -6,6 +6,11 @@ arrives: raw images directly, xz/gzip/bz2 through their usual decompressors,
 and zip archives through a small reader of the local file header (Python's
 zipfile needs the central directory at the end of the file first).
 
+Block maps (tsflash.bmap) of an image URL that is not cached yet are fetched
+into the cache before the image (download.fetch_bmap). A zip archive may also
+hold its block map: before the image it is used for flashing while
+downloading, after the image only once the archive is cached.
+
 Every stream reads its file to the very end before it reports the end of the
 image, and the end of the file is only reached once the download is complete
 and verified (size and SHA-256). A failed or unverified download raises
@@ -21,15 +26,18 @@ import threading
 import zlib
 from typing import Optional
 
-from .download import Download, DownloadError, fetch, resolve_cache_dir
+from .download import Download, DownloadError, fetch, fetch_bmap, resolve_cache_dir
 from .image import (
     _DECODER_MEMORY,
+    _MAX_BMAP_MEMBER,
+    ONE_IMAGE,
     RAW,
     ZIP,
     Image,
     ImageReadError,
     StreamCancelled,
     _CompressedStream,
+    attach_bmap,
     format_of,
     open_image,
     suffix_format,
@@ -48,7 +56,7 @@ _LOCAL_SIGNATURE = 0x04034B50
 _CENTRAL_SIGNATURE = b"PK\x01\x02"
 _ZIP64_EXTRA = 0x0001
 _RAW_MEMBER_SUFFIXES = (".img", ".iso")
-_ONE_IMAGE = "Zip archive must contain exactly one .img or .iso file"
+_BMAP_MEMBER_SUFFIX = ".bmap"
 
 
 class _NotStreamable(Exception):
@@ -163,32 +171,28 @@ class ZipStream:
     The single .img/.iso member of a zip archive, read from its local file
     header on, without the central directory. Supports stored and deflated
     members, also with zip64 sizes; checks the CRC32 and both sizes, and
-    that no second member follows.
+    that no second image follows. A .bmap member before the image is read
+    into `bmap` (name, data); one after the image is left alone.
 
     Raises _NotStreamable (from the constructor) for archives that announce
     their sizes only after the data (data descriptor), are encrypted, use
-    another compression method, or whose first member is not an image.
+    another compression method, or whose first member is not an image (or
+    a block map followed by the image).
     """
 
     def __init__(self, follow: FollowFile):
         self._file = follow
-        (signature, _, flags, method, _, _, crc, compressed, size, name_len,
-         extra_len) = _LOCAL_HEADER.unpack(follow.read_exact(_LOCAL_HEADER.size))
-        if signature != _LOCAL_SIGNATURE:
-            raise ImageReadError("Not a zip archive (no local file header at the start)")
-        raw_name = follow.read_exact(name_len)
-        extra = follow.read_exact(extra_len)
-        name = raw_name.decode("utf-8" if flags & 0x800 else "cp437", errors="replace")
-        if flags & 0x1:
-            raise _NotStreamable("encrypted")
-        if flags & 0x8:
-            raise _NotStreamable("sizes in a data descriptor")
-        if method not in (0, 8):
-            raise _NotStreamable(f"compression method {method}")
-        if not name.lower().endswith(_RAW_MEMBER_SUFFIXES):
+        self.bmap = None
+        flags, method, crc, compressed, size, name = self._header(
+            "Not a zip archive (no local file header at the start)")
+        if name.lower().endswith(_BMAP_MEMBER_SUFFIX):
+            self.bmap = (name, self._small_member(flags, method, crc, compressed, size))
+            flags, method, crc, compressed, size, name = self._header(ONE_IMAGE)
+            if not name.lower().endswith(_RAW_MEMBER_SUFFIXES):
+                raise _NotStreamable(f"second member is {name}")
+        elif not name.lower().endswith(_RAW_MEMBER_SUFFIXES):
             raise _NotStreamable(f"first member is {name}")
-        if 0xFFFFFFFF in (size, compressed):
-            size, compressed = self._zip64_sizes(extra, size, compressed)
+        self._check_streamable(flags, method)
         self.name = name
         self.size = size
         self._crc_expected = crc
@@ -197,6 +201,43 @@ class ZipStream:
         self._crc = 0
         self._out = 0
         self._finished = False
+
+    def _header(self, missing: str):
+        """The next local file header: (flags, method, crc, compressed size, size, name)."""
+        (signature, _, flags, method, _, _, crc, compressed, size, name_len,
+         extra_len) = _LOCAL_HEADER.unpack(self._file.read_exact(_LOCAL_HEADER.size))
+        if signature != _LOCAL_SIGNATURE:
+            raise ImageReadError(missing)
+        raw_name = self._file.read_exact(name_len)
+        extra = self._file.read_exact(extra_len)
+        name = raw_name.decode("utf-8" if flags & 0x800 else "cp437", errors="replace")
+        if 0xFFFFFFFF in (size, compressed) and not flags & 0x8:
+            size, compressed = self._zip64_sizes(extra, size, compressed)
+        return flags, method, crc, compressed, size, name
+
+    @staticmethod
+    def _check_streamable(flags: int, method: int) -> None:
+        if flags & 0x1:
+            raise _NotStreamable("encrypted")
+        if flags & 0x8:
+            raise _NotStreamable("sizes in a data descriptor")
+        if method not in (0, 8):
+            raise _NotStreamable(f"compression method {method}")
+
+    def _small_member(self, flags: int, method: int, crc: int, compressed: int, size: int) -> bytes:
+        """The content of a (block map) member, checked against its size and CRC-32."""
+        self._check_streamable(flags, method)
+        if max(compressed, size) > _MAX_BMAP_MEMBER:
+            raise _NotStreamable("block map member too large")
+        data = self._file.read_exact(compressed)
+        if method == 8:
+            try:
+                data = zlib.decompress(data, -15)
+            except zlib.error as e:
+                raise ImageReadError(f"Cannot decompress the block map in the zip archive: {e}") from e
+        if len(data) != size or zlib.crc32(data) != crc:
+            raise ImageReadError("Block map in the zip archive does not match its size or CRC-32")
+        return data
 
     @staticmethod
     def _zip64_sizes(extra: bytes, size: int, compressed: int):
@@ -258,9 +299,17 @@ class ZipStream:
         if self._crc != self._crc_expected:
             raise ImageReadError("Zip member does not match its CRC-32 checksum")
         following = self._file.read_exact(4)
+        if following == b"PK\x03\x04":
+            header = _LOCAL_HEADER.unpack(following + self._file.read_exact(_LOCAL_HEADER.size - 4))
+            name = self._file.read_exact(header[9])
+            if self.bmap is None and name.lower().endswith(_BMAP_MEMBER_SUFFIX.encode()):
+                # The block map after the image; too late for this flash, and the download's
+                # checksum covers it. It is read once the archive is opened from the cache.
+                following = _CENTRAL_SIGNATURE
+            else:
+                raise ImageReadError(ONE_IMAGE)
         if following != _CENTRAL_SIGNATURE:
-            raise ImageReadError(_ONE_IMAGE if following == b"PK\x03\x04"
-                                 else "Unexpected data after the zip member")
+            raise ImageReadError("Unexpected data after the zip member")
         self._finished = True
 
     def read_chunk(self, n: int) -> bytes:
@@ -309,8 +358,8 @@ class _VerifiedStream:
 class StreamingImage(Image):
     """An image flashed while it is downloaded; every stream follows the download."""
 
-    def __init__(self, download: Download, fmt: str, size: Optional[int]):
-        super().__init__(download.path, fmt, size, download.size or 0,
+    def __init__(self, download: Download, fmt: str, size: Optional[int], zip_member: Optional[str] = None):
+        super().__init__(download.path, fmt, size, download.size or 0, zip_member=zip_member,
                          decoder_memory=_DECODER_MEMORY[fmt])
         self.download = download
 
@@ -347,14 +396,17 @@ def _check_name(name: str, fmt: str) -> None:
 
 
 def open_url_image(url: str, cache_dir: Optional[str] = None, stream: bool = True,
-                   progress=None) -> Image:
+                   progress=None, use_bmap: bool = True) -> Image:
     """
     Open the image at `url` for flashing.
 
-    A cached file is opened like a local one. Otherwise the download starts,
-    and with `stream` the image is returned as soon as its first bytes are
-    there, to be flashed while the download continues; without `stream` (or
-    for a zip that cannot be streamed) the download is completed first.
+    A cached file is opened like a local one, with a block map in the cache
+    next to it or inside it, and without network access. Otherwise the block
+    maps that may lie next to the image online are fetched first (unless not
+    `use_bmap`), then the download starts, and with `stream` the image is
+    returned as soon as its first bytes are there, to be flashed while the
+    download continues; without `stream` (or for a zip that cannot be
+    streamed) the download is completed first.
 
     Raises:
         ValueError: If the URL or the file is not a supported image
@@ -370,11 +422,13 @@ def open_url_image(url: str, cache_dir: Optional[str] = None, stream: bool = Tru
         is_valid, error = validate_image_file(path)
         if not is_valid:
             raise ValueError(error)
-        return open_image(path)
+        return open_image(path, use_bmap=use_bmap)
 
     if os.path.isfile(download.path):
         logger.info(f"Using cached image {download.path}")
         return local_image(download.path)
+    if use_bmap:
+        fetch_bmap(url, cache)
     if not stream:
         return local_image(fetch(url, cache, progress))
 
@@ -387,10 +441,14 @@ def open_url_image(url: str, cache_dir: Optional[str] = None, stream: bool = Tru
             fmt = format_of(follow.read_exact(8))
         _check_name(os.path.basename(download.path), fmt)
         size = download.size if fmt == RAW else None
+        member = embedded = None
         if fmt == ZIP:
             try:
                 with FollowFile(download) as follow:
-                    size = ZipStream(follow).size
+                    zip_stream = ZipStream(follow)
+                size, member = zip_stream.size, zip_stream.name
+                if zip_stream.bmap is not None:
+                    embedded = (f"{download.path}:{zip_stream.bmap[0]}", zip_stream.bmap[1])
             except _NotStreamable as e:
                 logger.info(f"Zip archive cannot be flashed while downloading ({e}), downloading it first")
                 return local_image(download.wait())
@@ -400,4 +458,5 @@ def open_url_image(url: str, cache_dir: Optional[str] = None, stream: bool = Tru
         download.cancel()
         raise
     logger.info(f"Flashing while downloading {url}")
-    return StreamingImage(download, fmt, size)
+    image = StreamingImage(download, fmt, size, zip_member=member)
+    return attach_bmap(image, None, embedded) if use_bmap else image

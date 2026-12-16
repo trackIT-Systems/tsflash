@@ -55,6 +55,11 @@ class DaemonConfig:
         self.stream = config_dict.get('stream', True)
         if not isinstance(self.stream, bool):
             raise ValueError("stream must be true or false")
+
+        # Optional: bmap (default: true) - write only the blocks a block map (.bmap) lists
+        self.bmap = config_dict.get('bmap', True)
+        if not isinstance(self.bmap, bool):
+            raise ValueError("bmap must be true or false")
         
         # Optional: port (USB port to monitor)
         self.port = config_dict.get('port')

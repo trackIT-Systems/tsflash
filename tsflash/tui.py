@@ -570,6 +570,7 @@ def run_tui(
     directory: Optional[str] = None,
     cache_dir: Optional[str] = None,
     stream: bool = True,
+    bmap: bool = True,
     resume: bool = True,
 ) -> int:
     """
@@ -587,6 +588,7 @@ def run_tui(
             (default: $PIMOD_CACHE, else ~/.cache/tsflash)
         stream: Flash an image URL while it downloads (default), instead of
             downloading it completely first
+        bmap: Write only the blocks a block map (.bmap) of the image lists (default)
         resume: Without image_path, start monitoring with the image and port saved in
             `.tsflash.yml` of `directory` (default); False always shows the setup screen
 
@@ -602,13 +604,14 @@ def run_tui(
             'log_level': log_level,
             'cache_dir': cache_dir,
             'stream': stream,
+            'bmap': bmap,
         })
 
     def open_source(source: str, progress=None):
         """A local image, or a URL from the cache or while it downloads (or downloaded first)."""
         if not is_url(source):
-            return open_image(source)
-        return open_url_image(source, cache_dir, stream=stream, progress=progress)
+            return open_image(source, use_bmap=bmap)
+        return open_url_image(source, cache_dir, stream=stream, progress=progress, use_bmap=bmap)
 
     image = None
     try:
@@ -628,14 +631,15 @@ def run_tui(
             config = make_config(image_path, port)
             try:
                 if not is_url(image_path):
-                    image = open_image(config.image_path)
+                    image = open_image(config.image_path, use_bmap=bmap)
                 elif stream:
                     # Flashed while it downloads; the footer shows the download
-                    image = open_url_image(image_path, cache_dir, stream=True)
+                    image = open_url_image(image_path, cache_dir, stream=True, use_bmap=bmap)
                 else:
                     # Downloaded completely before the monitor starts, with a progress bar
                     with download_progress(sys.stdout.isatty(), image_path.rsplit("/", 1)[-1]) as progress:
-                        image = open_url_image(image_path, cache_dir, stream=False, progress=progress)
+                        image = open_url_image(image_path, cache_dir, stream=False, progress=progress,
+                                               use_bmap=bmap)
             except (IOError, ValueError) as e:
                 _report_error(f"Could not open image: {e}")
                 return 1

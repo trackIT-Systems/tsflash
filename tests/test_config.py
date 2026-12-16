@@ -85,3 +85,10 @@ def test_stream_defaults_to_true_and_must_be_a_bool(image_file):
     assert make(image_file, stream=False).stream is False
     with pytest.raises(ValueError, match="stream"):
         make(image_file, stream="no")
+
+
+def test_bmap_defaults_to_true_and_must_be_a_bool(image_file):
+    assert make(image_file).bmap is True
+    assert make(image_file, bmap=False).bmap is False
+    with pytest.raises(ValueError, match="bmap"):
+        make(image_file, bmap="no")

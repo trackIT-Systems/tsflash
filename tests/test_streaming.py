@@ -389,3 +389,143 @@ def test_open_url_image_checks_name_against_content(monkeypatch, tmp_path, image
     monkeypatch.setattr(download_module.shutil, "which", lambda name: None)
     with pytest.raises(ValueError, match="not xz-compressed"):
         open_url_image(URL, str(tmp_path / "cache"))
+
+
+# ---------------------------------------------------------------- block maps
+
+def _bmap_for(tmp_path, data, ranges=((0, 1), (10, 10), (200, 256))):
+    from test_bmap import write_bmap
+    return write_bmap(tmp_path / "made.bmap", data, list(ranges)).read_bytes()
+
+
+def _zip_bytes(tmp_path, data, bmap, bmap_first):
+    path = tmp_path / "built.zip"
+    members = [("release.img", data), ("release.img.bmap", bmap)]
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, content in (reversed(members) if bmap_first else members):
+            z.writestr(name, content)
+    return path.read_bytes()
+
+
+def test_zip_stream_reads_a_block_map_before_the_image(tmp_path, image_file):
+    data = image_file.read_bytes()
+    bmap = _bmap_for(tmp_path, data)
+    stream = ZipStream(_Static(_zip_bytes(tmp_path, data, bmap, bmap_first=True)))
+    assert stream.bmap == ("release.img.bmap", bmap) and stream.name == "release.img"
+    assert _read_zip(_zip_bytes(tmp_path, data, bmap, bmap_first=True)) == data
+
+
+def test_zip_stream_skips_a_block_map_after_the_image(tmp_path, image_file):
+    data = image_file.read_bytes()
+    archive = _zip_bytes(tmp_path, data, _bmap_for(tmp_path, data), bmap_first=False)
+    assert ZipStream(_Static(archive)).bmap is None
+    assert _read_zip(archive) == data
+
+
+def test_zip_stream_ends_at_a_block_map_after_the_image(tmp_path):
+    path = tmp_path / "x.zip"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("a.img", b"a" * 1000)
+        z.writestr("a.img.bmap", b"<bmap/>")
+        z.writestr("b.img", b"b" * 1000)
+    # the block map after the image ends the stream; the second image is refused when the
+    # cached archive is opened (see test_bmap)
+    assert _read_zip(path.read_bytes()) == b"a" * 1000
+
+
+def test_zip_stream_a_block_map_that_does_not_match_its_crc(tmp_path, image_file):
+    data = image_file.read_bytes()
+    archive = bytearray(_zip_bytes(tmp_path, data, b"<bmap/>" * 10, bmap_first=True))
+    archive[14] ^= 0xFF          # the first member's CRC-32
+    with pytest.raises(ImageReadError, match="Block map in the zip archive"):
+        ZipStream(_Static(bytes(archive)))
+
+
+def _serve(monkeypatch, data, bmaps=None):
+    from test_download import Server
+    server = Server(data=data, bmaps=bmaps)
+    monkeypatch.setattr(download_module, "_open", server)
+    monkeypatch.setattr(download_module, "RETRY_PAUSES", ())
+    monkeypatch.setattr(download_module.shutil, "which", lambda name: None)
+    return server
+
+
+def test_open_url_image_fetches_the_block_map_next_to_it(monkeypatch, tmp_path, image_file):
+    data = image_file.read_bytes()
+    bmap = _bmap_for(tmp_path, data)
+    server = _serve(monkeypatch, compress(image_file, "xz").read_bytes(), {"image.img.bmap": bmap})
+    cache = tmp_path / "cache"
+    image = open_url_image(URL, str(cache))
+    cached_bmap = cache / "example.com/images/image.img.bmap"
+    assert isinstance(image, StreamingImage) and image.bmap.path == str(cached_bmap)
+    assert cached_bmap.read_bytes() == bmap
+    assert [r.full_url.rsplit("/", 1)[-1] for r in server.requests[:2]] == ["image.img.xz.bmap",
+                                                                            "image.img.bmap"]
+    image._original = data
+    target = tmp_path / "target"
+    target.write_bytes(b"\xff" * (len(data) + 4096))
+    flash_image(image, str(target), "64K", non_interactive=True)
+    image.close()
+    from test_bmap import expected
+    assert target.read_bytes()[:len(data)] == expected(data, [(0, 1), (10, 10), (200, 256)])[:len(data)]
+    # Cached: the image and its block map, without network access
+    requests = len(server.requests)
+    image = open_url_image(URL, str(cache))
+    assert not isinstance(image, StreamingImage) and image.bmap.path == str(cached_bmap)
+    assert len(server.requests) == requests
+    image.close()
+
+
+def test_open_url_image_without_a_block_map(served, tmp_path):
+    image = open_url_image(URL, str(tmp_path / "cache"))
+    assert image.bmap is None
+    assert not [p for p in os.listdir(tmp_path / "cache/example.com/images") if p.endswith(".bmap")]
+    image.close()
+
+
+def test_open_url_image_no_bmap_does_not_look_for_one(served, tmp_path):
+    image = open_url_image(URL, str(tmp_path / "cache"), use_bmap=False)
+    assert image.bmap is None and not [r for r in served.requests if r.full_url.endswith(".bmap")]
+    image.close()
+
+
+def test_a_failing_block_map_download_only_warns(served, monkeypatch, tmp_path, caplog):
+    import urllib.error
+
+    def opener(request, timeout=None):
+        if request.full_url.endswith(".bmap"):
+            raise urllib.error.HTTPError(request.full_url, 500, "Server Error", {}, None)
+        return served(request, timeout)
+
+    monkeypatch.setattr(download_module, "_open", opener)
+    image = open_url_image(URL, str(tmp_path / "cache"))
+    assert image.bmap is None and "Cannot download block map" in caplog.text
+    assert read_all(image)
+    image.close()
+
+
+def test_a_block_map_that_is_not_one_is_not_cached(monkeypatch, tmp_path, image_file, caplog):
+    _serve(monkeypatch, compress(image_file, "xz").read_bytes(), {"image.img.bmap": b"<html>404</html>"})
+    image = open_url_image(URL, str(tmp_path / "cache"))
+    assert image.bmap is None and "Ignoring block map" in caplog.text
+    assert not os.path.exists(tmp_path / "cache/example.com/images/image.img.bmap")
+    image.close()
+
+
+@pytest.mark.parametrize("bmap_first", [True, False])
+def test_open_url_image_zip_with_the_block_map_inside(monkeypatch, tmp_path, image_file, bmap_first):
+    data = image_file.read_bytes()
+    _serve(monkeypatch, _zip_bytes(tmp_path, data, _bmap_for(tmp_path, data), bmap_first))
+    url = "https://example.com/images/release.zip"
+    cache = tmp_path / "cache"
+    image = open_url_image(url, str(cache))
+    assert isinstance(image, StreamingImage) and image.zip_member == "release.img"
+    if bmap_first:
+        assert image.bmap.path == f"{cache}/example.com/images/release.zip:release.img.bmap"
+    else:
+        assert image.bmap is None            # comes too late while downloading ...
+    assert read_all(image) == data
+    image.close()
+    image = open_url_image(url, str(cache))  # ... but is used from the cache
+    assert image.bmap.path.endswith("release.zip:release.img.bmap")
+    image.close()
